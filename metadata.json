@@ -1,0 +1,6 @@
+{
+  "name": "BrikZo - Esports Tournament",
+  "description": "Mobile-first Free Fire and BGMI esports tournament platform with custom rooms, leaderboards, wallet, promotions, and dynamic theme management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
