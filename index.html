@@ -545,8 +545,14 @@
           );
         }
 
+        const ADMIN_EMAIL = "ratikanta756131@gmail.com";
+
         function isAdmin() {
-          return Boolean(state.userProfile && state.userProfile.role === "admin");
+          return Boolean(
+            state.user &&
+            state.user.email &&
+            state.user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+          );
         }
 
         function isLightColor(hex) {
@@ -1053,10 +1059,18 @@
             container.innerHTML = `<button type="button" onclick="openAuthModal('login')" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">Sign In</button>`;
           } else {
             const total = getTotalBalance(state.userProfile);
-            container.innerHTML = `<button type="button" data-nav="wallet" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0">
-              <i class="fa-solid fa-wallet text-accent"></i>
-              <span class="font-mono-num">${escapeHtml(formatCurrency(total))}</span>
-            </button>`;
+            const adminBtn = isAdmin()
+              ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                  <i class="fa-solid fa-shield-halved"></i><span>Admin Panel</span>
+                </button>`
+              : "";
+            container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
+              ${adminBtn}
+              <button type="button" data-nav="wallet" class="bz-btn-ghost h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <i class="fa-solid fa-wallet text-accent"></i>
+                <span class="font-mono-num">${escapeHtml(formatCurrency(total))}</span>
+              </button>
+            </div>`;
             bindNavButtons(container);
           }
         }
@@ -1767,14 +1781,14 @@
             .slice(0, 2);
 
           return `
-            <div class="mb-5 flex items-center justify-between gap-4">
+            <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h1 class="font-display font-bold text-3xl text-ink">Profile</h1>
                 <p class="text-xs text-muted mt-0.5">Manage your esports IDs, preferences, and account.</p>
               </div>
               ${
                 isAdmin()
-                  ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap">
+                  ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0">
                       <i class="fa-solid fa-shield-halved"></i><span>Admin Panel</span>
                     </button>`
                   : ""
@@ -3527,7 +3541,10 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isSignedIn() { return request.auth != null; }
     function isAdmin() {
-      return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() && (
+        request.auth.token.email.lower() == 'ratikanta756131@gmail.com' ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
     }
     match /settings/{docId} {
       allow read: if true;
