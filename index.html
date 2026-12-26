@@ -460,9 +460,12 @@
           authLoading: true,
           tournaments: [],
           tournamentsLoading: true,
+          categories: [],
+          banners: [],
           registrations: [],
           transactions: [],
           promotions: [],
+          referrals: [],
           leaderboard: [],
           theme: { ...DEFAULT_THEME },
           settings: { ...DEFAULT_SETTINGS },
@@ -471,12 +474,16 @@
           adminTab: "overview",
           adminUsers: [],
           adminTransactions: [],
+          adminReferrals: [],
           adminParticipants: [],
           adminActiveTournament: null,
           adminUserSearch: "",
           unsubscribers: [],
           userUnsubs: [],
           adminUnsubs: [],
+          adminParticipantUnsub: null,
+          modalResultsUnsub: null,
+          pendingImages: {},
           onesignalLoaded: false,
         };
 
@@ -673,6 +680,116 @@
           return "";
         }
 
+        function getAvailableCategories() {
+          if (state.categories.length > 0) {
+            return state.categories
+              .filter((c) => c.active !== false && c.name)
+              .map((c) => String(c.name).trim());
+          }
+          return ["Free Fire", "BGMI"];
+        }
+
+        function compressImageToBase64(file, maxWidth = 760, maxBytes = 420000) {
+          return new Promise((resolve, reject) => {
+            if (!file || !file.type || !file.type.startsWith("image/")) {
+              return reject(new Error("Please select a valid image file."));
+            }
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error("Failed to read image file."));
+            reader.onload = () => {
+              const img = new Image();
+              img.onerror = () => reject(new Error("Could not decode image."));
+              img.onload = () => {
+                let targetW = Math.min(maxWidth, img.width || maxWidth);
+                let scale = targetW / (img.width || 1);
+                let targetH = Math.max(1, Math.round((img.height || 1) * scale));
+                const canvas = document.createElement("canvas");
+                canvas.width = targetW;
+                canvas.height = targetH;
+                const ctx = canvas.getContext("2d");
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, targetW, targetH);
+                ctx.drawImage(img, 0, 0, targetW, targetH);
+
+                let quality = 0.78;
+                let dataUrl = canvas.toDataURL("image/jpeg", quality);
+                while (dataUrl.length > maxBytes && quality > 0.32) {
+                  quality -= 0.1;
+                  dataUrl = canvas.toDataURL("image/jpeg", quality);
+                }
+                if (dataUrl.length > 750000) {
+                  const s2 = 0.65;
+                  canvas.width = Math.max(1, Math.round(targetW * s2));
+                  canvas.height = Math.max(1, Math.round(targetH * s2));
+                  const ctx2 = canvas.getContext("2d");
+                  ctx2.fillStyle = "#ffffff";
+                  ctx2.fillRect(0, 0, canvas.width, canvas.height);
+                  ctx2.drawImage(img, 0, 0, canvas.width, canvas.height);
+                  dataUrl = canvas.toDataURL("image/jpeg", 0.62);
+                }
+                if (dataUrl.length > 900000) {
+                  return reject(new Error("Image is too large even after compression. Try a smaller screenshot."));
+                }
+                resolve(dataUrl);
+              };
+              img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+          });
+        }
+
+        window.handleImageUpload = async function (input, targetKey, previewId, maxWidth = 760, urlInputId = "") {
+          const file = input && input.files && input.files[0];
+          if (!file) return;
+          try {
+            showToast("Compressing image...", "info");
+            const dataUrl = await compressImageToBase64(file, maxWidth);
+            state.pendingImages[targetKey] = dataUrl;
+            const prev = document.getElementById(previewId);
+            if (prev) {
+              prev.innerHTML = `<div class="relative inline-block mt-2">
+                <img src="${dataUrl}" alt="Preview" class="h-24 w-auto rounded-lg border border-line object-cover bg-white" />
+                <button type="button" onclick="clearImageUpload('${escapeHtml(targetKey)}', '${escapeHtml(previewId)}', '${escapeHtml(urlInputId)}')" class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-rose-600 text-white text-xs flex items-center justify-center shadow" aria-label="Remove image"><i class="fa-solid fa-xmark"></i></button>
+              </div>`;
+            }
+            if (urlInputId) {
+              const urlEl = document.getElementById(urlInputId);
+              if (urlEl) urlEl.value = "";
+            }
+            showToast("Image ready to save.", "success");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+            input.value = "";
+          }
+        };
+
+        window.clearImageUpload = function (targetKey, previewId, urlInputId = "") {
+          state.pendingImages[targetKey] = "";
+          const prev = document.getElementById(previewId);
+          if (prev) prev.innerHTML = "";
+          if (urlInputId) {
+            const urlEl = document.getElementById(urlInputId);
+            if (urlEl) urlEl.value = "";
+          }
+        };
+
+        window.openImageLightbox = function (src, title = "Image Preview") {
+          const safe = getSafeUrl(src);
+          if (!safe) return;
+          openModal(
+            `<div class="p-5">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="font-display font-bold text-xl text-ink">${escapeHtml(title)}</h3>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg text-muted hover:text-ink" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <div class="rounded-xl overflow-hidden border border-line bg-black/40 flex items-center justify-center">
+                <img src="${escapeHtml(safe)}" alt="${escapeHtml(title)}" class="max-h-[70vh] w-auto object-contain" />
+              </div>
+            </div>`,
+            "max-w-xl"
+          );
+        };
+
         function isJoined(tournamentId) {
           return state.registrations.some((r) => r.tournamentId === tournamentId);
         }
@@ -833,7 +950,35 @@
             )
           );
 
-          // Leaderboard listener (public stats projection from users)
+          // Categories listener
+          state.unsubscribers.push(
+            db.collection("categories").onSnapshot(
+              (snap) => {
+                state.categories = snap.docs
+                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .sort((a, b) => Number(a.order || 0) - Number(b.order || 0) || String(a.name || "").localeCompare(String(b.name || "")));
+                if (state.tab === "home") render();
+                if (state.adminOpen && state.adminTab === "categories") renderAdmin();
+              },
+              () => {}
+            )
+          );
+
+          // Banners listener
+          state.unsubscribers.push(
+            db.collection("banners").onSnapshot(
+              (snap) => {
+                state.banners = snap.docs
+                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+                if (state.tab === "home") render();
+                if (state.adminOpen && state.adminTab === "banners") renderAdmin();
+              },
+              () => {}
+            )
+          );
+
+          // Leaderboard listener (live stats from users)
           state.unsubscribers.push(
             db.collection("users").onSnapshot(
               (snap) => {
@@ -841,7 +986,8 @@
                 if (state.tab === "leaderboard") render();
                 if (state.adminOpen) {
                   state.adminUsers = [...state.leaderboard];
-                  renderAdmin();
+                  if (state.adminTab === "users") updateAdminUsersList();
+                  else if (state.adminTab === "overview") renderAdmin();
                 }
               },
               () => {}
@@ -904,6 +1050,25 @@
                 () => {}
               )
           );
+          // User referrals (Refer & Earn records)
+          state.userUnsubs.push(
+            db
+              .collection("referrals")
+              .where("referrerUid", "==", uid)
+              .onSnapshot(
+                (snap) => {
+                  state.referrals = snap.docs
+                    .map((d) => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => {
+                      const ta = a.createdAt && a.createdAt.toDate ? a.createdAt.toDate().getTime() : 0;
+                      const tb = b.createdAt && b.createdAt.toDate ? b.createdAt.toDate().getTime() : 0;
+                      return tb - ta;
+                    });
+                  if (state.tab === "promotion") render();
+                },
+                () => {}
+              )
+          );
         }
 
         function clearAdminListeners() {
@@ -913,6 +1078,12 @@
             } catch (_) {}
           });
           state.adminUnsubs = [];
+          if (state.adminParticipantUnsub) {
+            try {
+              state.adminParticipantUnsub();
+            } catch (_) {}
+            state.adminParticipantUnsub = null;
+          }
         }
 
         function attachAdminListeners() {
@@ -928,7 +1099,7 @@
                     const tb = b.createdAt && b.createdAt.toDate ? b.createdAt.toDate().getTime() : 0;
                     return tb - ta;
                   });
-                if (state.adminOpen && state.adminTab !== "users" && state.adminTab !== "theme" && state.adminTab !== "settings") renderAdmin();
+                if (state.adminOpen && ["overview", "transactions"].includes(state.adminTab)) renderAdmin();
               },
               (err) => showToast(friendlyError(err), "error")
             )
@@ -939,6 +1110,21 @@
                 state.adminUsers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
                 if (state.adminOpen && state.adminTab === "users") updateAdminUsersList();
                 else if (state.adminOpen && state.adminTab === "overview") renderAdmin();
+              },
+              () => {}
+            )
+          );
+          state.adminUnsubs.push(
+            db.collection("referrals").onSnapshot(
+              (snap) => {
+                state.adminReferrals = snap.docs
+                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .sort((a, b) => {
+                    const ta = a.createdAt && a.createdAt.toDate ? a.createdAt.toDate().getTime() : 0;
+                    const tb = b.createdAt && b.createdAt.toDate ? b.createdAt.toDate().getTime() : 0;
+                    return tb - ta;
+                  });
+                if (state.adminOpen && ["overview", "referrals"].includes(state.adminTab)) renderAdmin();
               },
               () => {}
             )
@@ -955,13 +1141,13 @@
             const refCode = generateReferralCode(user.uid, name);
             const bonus = Number(state.settings.referralBonus || 10);
             const usedRef = String(extra.referralCode || "").trim().toUpperCase();
-            let validReferrerUid = null;
+            let validReferrer = null;
 
             if (usedRef) {
               try {
                 const refSnap = await db.collection("users").where("referralCode", "==", usedRef).limit(1).get();
                 if (!refSnap.empty) {
-                  validReferrerUid = refSnap.docs[0].id;
+                  validReferrer = { id: refSnap.docs[0].id, ...refSnap.docs[0].data() };
                 }
               } catch (_) {}
             }
@@ -976,13 +1162,13 @@
               bgmiUid: extra.bgmiUid || "",
               depositBalance: 0,
               winningBalance: 0,
-              bonusBalance: validReferrerUid ? bonus : 0,
+              bonusBalance: validReferrer ? bonus : 0,
               totalKills: 0,
               totalWins: 0,
               totalMatches: 0,
               totalEarnings: 0,
               referralCode: refCode,
-              referredBy: validReferrerUid || "",
+              referredBy: validReferrer ? validReferrer.id : "",
               referralCount: 0,
               role: "user",
               banned: false,
@@ -990,19 +1176,34 @@
               updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
             });
 
-            if (validReferrerUid && bonus > 0) {
+            if (validReferrer) {
               try {
-                await db.collection("transactions").add({
-                  uid: user.uid,
-                  userName: name,
-                  userEmail: user.email || "",
-                  type: "bonus",
-                  amount: bonus,
-                  status: "completed",
-                  note: `Welcome referral bonus (${usedRef})`,
+                await db.collection("referrals").add({
+                  referrerUid: validReferrer.id,
+                  referrerName: validReferrer.name || validReferrer.email || "",
+                  referrerCode: usedRef,
+                  referredUid: user.uid,
+                  referredName: name,
+                  referredEmail: user.email || "",
+                  bonusAmount: bonus,
+                  status: bonus > 0 ? "pending" : "recorded",
                   createdAt: firebase.firestore.FieldValue.serverTimestamp(),
                 });
               } catch (_) {}
+              if (bonus > 0) {
+                try {
+                  await db.collection("transactions").add({
+                    uid: user.uid,
+                    userName: name,
+                    userEmail: user.email || "",
+                    type: "bonus",
+                    amount: bonus,
+                    status: "completed",
+                    note: `Welcome referral bonus (${usedRef})`,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                  });
+                } catch (_) {}
+              }
             }
           }
         }
@@ -1023,6 +1224,7 @@
               state.userProfile = null;
               state.registrations = [];
               state.transactions = [];
+              state.referrals = [];
               clearUserListeners();
               if (state.adminOpen) closeAdminPanel();
             }
@@ -1229,13 +1431,16 @@
             return gameOk && statusOk;
           });
 
-          const gameBtns = ["all", "Free Fire", "BGMI"]
+          const categoryList = ["all", ...getAvailableCategories()];
+          const gameBtns = categoryList
             .map((g) => {
               const label = g === "all" ? "All Games" : g;
               const active = state.gameFilter === g;
-              return `<button type="button" onclick="setGameFilter('${g}')" class="px-3.5 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${active ? "bz-btn-primary" : "text-muted hover:text-ink"}">${label}</button>`;
+              return `<button type="button" onclick="setGameFilter('${escapeHtml(g)}')" class="px-3.5 h-9 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${active ? "bz-btn-primary" : "text-muted hover:text-ink"}">${escapeHtml(label)}</button>`;
             })
             .join("");
+
+          const activeBanners = state.banners.filter((b) => b.active !== false && getSafeUrl(b.imageBase64 || b.imageUrl));
 
           const statusTabs = [
             { id: "upcoming", label: "Upcoming" },
@@ -1320,12 +1525,38 @@
               </div>
             </section>
 
+            ${
+              activeBanners.length > 0
+                ? `<section class="mb-6 flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                    ${activeBanners
+                      .map((b) => {
+                        const img = getSafeUrl(b.imageBase64 || b.imageUrl);
+                        const link = getSafeUrl(b.linkUrl);
+                        const inner = `<div class="relative h-32 md:h-40 w-[85vw] sm:w-[360px] md:w-[420px] shrink-0 rounded-2xl overflow-hidden bz-card">
+                          <img src="${escapeHtml(img)}" alt="${escapeHtml(b.title || "Banner")}" referrerpolicy="no-referrer" class="w-full h-full object-cover" />
+                          ${
+                            b.title
+                              ? `<div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent flex items-end p-4">
+                                  <span class="font-display font-bold text-xl text-white leading-tight">${escapeHtml(b.title)}</span>
+                                </div>`
+                              : ""
+                          }
+                        </div>`;
+                        return link
+                          ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" class="shrink-0">${inner}</a>`
+                          : inner;
+                      })
+                      .join("")}
+                  </section>`
+                : ""
+            }
+
             <section>
               <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                 <div class="flex items-center gap-6 border-b border-line sm:border-b-0 overflow-x-auto no-scrollbar">
                   ${statusTabs}
                 </div>
-                <div class="inline-flex items-center gap-1 p-1 rounded-xl self-start sm:self-auto" style="background-color: var(--bg-card); border: 1px solid var(--border-color);">
+                <div class="inline-flex items-center gap-1 p-1 rounded-xl self-start sm:self-auto overflow-x-auto no-scrollbar max-w-full" style="background-color: var(--bg-card); border: 1px solid var(--border-color);">
                   ${gameBtns}
                 </div>
               </div>
@@ -1505,6 +1736,31 @@
                     </div>`
               }
             </section>
+
+            ${
+              state.user
+                ? `<section class="mt-6">
+                    <h2 class="font-display font-bold text-2xl text-ink mb-3">Your Refer &amp; Earn Records (${state.referrals.length})</h2>
+                    <div class="bz-card rounded-2xl divide-y divide-[var(--border-color)]">
+                      ${
+                        state.referrals.length === 0
+                          ? `<div class="p-6 text-center text-xs text-muted">No referrals recorded yet. Share your code above to invite friends.</div>`
+                          : state.referrals
+                              .map(
+                                (r) => `<div class="p-4 flex items-center justify-between gap-3">
+                                  <div class="min-w-0">
+                                    <div class="text-sm font-semibold text-ink truncate">${escapeHtml(r.referredName || r.referredEmail || "Player")}</div>
+                                    <div class="text-xs text-muted">${escapeHtml(formatDate(r.createdAt))} · Status: ${escapeHtml((r.status || "pending").replace(/^\w/, (c) => c.toUpperCase()))}</div>
+                                  </div>
+                                  <div class="font-mono-num font-bold text-sm text-accent shrink-0">${escapeHtml(formatCurrency(r.bonusAmount || 0))}</div>
+                                </div>`
+                              )
+                              .join("")
+                      }
+                    </div>
+                  </section>`
+                : ""
+            }
           `;
         }
 
@@ -1960,6 +2216,12 @@
         }
 
         window.closeModal = function () {
+          if (state.modalResultsUnsub) {
+            try {
+              state.modalResultsUnsub();
+            } catch (_) {}
+            state.modalResultsUnsub = null;
+          }
           const root = document.getElementById("modal-root");
           root.className = "fixed inset-0 z-50 hidden";
           root.innerHTML = "";
@@ -2214,47 +2476,60 @@
             "max-w-lg"
           );
 
-          if (t.status === "completed" && db) {
+          if (state.modalResultsUnsub) {
             try {
-              const snap = await db.collection("tournaments").doc(t.id).collection("participants").get();
-              const area = document.getElementById("modal-results-area");
-              if (!area) return;
-              const rows = snap.docs
-                .map((d) => d.data())
-                .sort((a, b) => Number(b.prizeWon || 0) - Number(a.prizeWon || 0) || Number(b.kills || 0) - Number(a.kills || 0));
-              if (rows.length === 0) {
-                area.innerHTML = `<p class="text-xs text-muted">No final standings published yet.</p>`;
-              } else {
-                area.innerHTML = `
-                  <div class="text-xs font-semibold text-ink mb-2">Final Standings</div>
-                  <div class="rounded-xl overflow-hidden border border-line">
-                    <table class="w-full text-xs text-left">
-                      <thead style="background-color: var(--bg-elevated);">
-                        <tr class="text-muted">
-                          <th class="py-2 px-3">Player</th>
-                          <th class="py-2 px-3 text-right">Kills</th>
-                          <th class="py-2 px-3 text-right">Won</th>
-                        </tr>
-                      </thead>
-                      <tbody class="divide-y divide-[var(--border-color)]">
-                        ${rows
-                          .map(
-                            (r) => `<tr>
-                              <td class="py-2 px-3 font-medium text-ink">${escapeHtml(r.ign || r.name || "Player")}</td>
-                              <td class="py-2 px-3 text-right font-mono-num text-muted">${Number(r.kills || 0)}</td>
-                              <td class="py-2 px-3 text-right font-mono-num font-semibold text-accent">${escapeHtml(formatCurrency(r.prizeWon || 0))}</td>
-                            </tr>`
-                          )
-                          .join("")}
-                      </tbody>
-                    </table>
-                  </div>
-                `;
-              }
-            } catch (_) {
-              const area = document.getElementById("modal-results-area");
-              if (area) area.innerHTML = `<p class="text-xs text-muted">Results unavailable.</p>`;
-            }
+              state.modalResultsUnsub();
+            } catch (_) {}
+            state.modalResultsUnsub = null;
+          }
+
+          if (t.status === "completed" && db) {
+            state.modalResultsUnsub = db
+              .collection("tournaments")
+              .doc(t.id)
+              .collection("participants")
+              .onSnapshot(
+                (snap) => {
+                  const area = document.getElementById("modal-results-area");
+                  if (!area) return;
+                  const rows = snap.docs
+                    .map((d) => d.data())
+                    .sort((a, b) => Number(b.prizeWon || 0) - Number(a.prizeWon || 0) || Number(b.kills || 0) - Number(a.kills || 0));
+                  if (rows.length === 0) {
+                    area.innerHTML = `<p class="text-xs text-muted">No final standings published yet.</p>`;
+                  } else {
+                    area.innerHTML = `
+                      <div class="text-xs font-semibold text-ink mb-2">Final Standings</div>
+                      <div class="rounded-xl overflow-hidden border border-line">
+                        <table class="w-full text-xs text-left">
+                          <thead style="background-color: var(--bg-elevated);">
+                            <tr class="text-muted">
+                              <th class="py-2 px-3">Player</th>
+                              <th class="py-2 px-3 text-right">Kills</th>
+                              <th class="py-2 px-3 text-right">Won</th>
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-[var(--border-color)]">
+                            ${rows
+                              .map(
+                                (r) => `<tr>
+                                  <td class="py-2 px-3 font-medium text-ink">${escapeHtml(r.ign || r.name || "Player")}</td>
+                                  <td class="py-2 px-3 text-right font-mono-num text-muted">${Number(r.kills || 0)}</td>
+                                  <td class="py-2 px-3 text-right font-mono-num font-semibold text-accent">${escapeHtml(formatCurrency(r.prizeWon || 0))}</td>
+                                </tr>`
+                              )
+                              .join("")}
+                          </tbody>
+                        </table>
+                      </div>
+                    `;
+                  }
+                },
+                () => {
+                  const area = document.getElementById("modal-results-area");
+                  if (area) area.innerHTML = `<p class="text-xs text-muted">Results unavailable.</p>`;
+                }
+              );
           }
         };
 
@@ -2376,6 +2651,7 @@
           const upiId = String(state.settings.upiId || "").trim();
           const qrUrl = getSafeUrl(state.settings.upiQrUrl);
 
+          state.pendingImages.depositScreenshot = "";
           openModal(`
             <div class="p-6">
               <div class="flex items-center justify-between mb-4">
@@ -2396,7 +2672,7 @@
                              </div>`
                           : ""
                       }
-                      <p class="text-[11px] text-muted mt-2">Complete payment in your UPI app, then enter the amount and UTR number below.</p>
+                      <p class="text-[11px] text-muted mt-2">Complete payment in your UPI app, then enter the amount, UTR number, and optional payment screenshot below.</p>
                     </div>`
                   : `<div class="rounded-xl p-3.5 mb-4 text-xs text-muted" style="background-color: var(--bg-elevated);">UPI payment details are not configured yet. Set your UPI ID / QR Code in Admin Panel Settings.</div>`
               }
@@ -2414,6 +2690,11 @@
                 <div>
                   <label class="block text-xs font-medium text-muted mb-1.5">UTR / Transaction Reference ID</label>
                   <input name="utr" type="text" required minlength="6" placeholder="12-digit UPI reference number" class="bz-input w-full h-11 px-3.5 rounded-lg text-sm font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-muted mb-1.5">Payment Screenshot (compressed &amp; saved to Firestore)</label>
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'depositScreenshot', 'deposit-screenshot-preview', 680)" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="deposit-screenshot-preview"></div>
                 </div>
                 <button type="submit" class="bz-btn-primary h-11 rounded-lg text-sm font-semibold mt-1">Submit Deposit Request</button>
               </form>
@@ -2443,11 +2724,13 @@
               type: "deposit",
               amount,
               utr,
+              screenshotBase64: state.pendingImages.depositScreenshot || "",
               method: "UPI",
               status: "pending",
               note: `UTR: ${utr}`,
               createdAt: firebase.firestore.FieldValue.serverTimestamp(),
             });
+            state.pendingImages.depositScreenshot = "";
             showToast("Deposit request submitted for verification.", "success");
             closeModal();
           } catch (err) {
@@ -2638,7 +2921,10 @@
           const tabs = [
             { id: "overview", label: "Overview", icon: "fa-chart-pie" },
             { id: "tournaments", label: "Tournaments", icon: "fa-gamepad" },
+            { id: "categories", label: "Categories", icon: "fa-layer-group" },
+            { id: "banners", label: "Banners", icon: "fa-images" },
             { id: "transactions", label: "Deposits / Payouts", icon: "fa-money-bill-transfer" },
+            { id: "referrals", label: "Refer & Earn", icon: "fa-user-plus" },
             { id: "users", label: "Users", icon: "fa-users" },
             { id: "promotions", label: "Promotions", icon: "fa-gift" },
             { id: "theme", label: "Manage Theme", icon: "fa-palette" },
@@ -2648,7 +2934,10 @@
           let content = "";
           if (state.adminTab === "overview") content = renderAdminOverview();
           else if (state.adminTab === "tournaments") content = renderAdminTournaments();
+          else if (state.adminTab === "categories") content = renderAdminCategories();
+          else if (state.adminTab === "banners") content = renderAdminBanners();
           else if (state.adminTab === "transactions") content = renderAdminTransactions();
+          else if (state.adminTab === "referrals") content = renderAdminReferrals();
           else if (state.adminTab === "users") content = renderAdminUsers();
           else if (state.adminTab === "promotions") content = renderAdminPromotions();
           else if (state.adminTab === "theme") content = renderAdminTheme();
@@ -2817,19 +3106,29 @@
           `;
         }
 
-        window.openAdminParticipants = async function (id) {
+        window.openAdminParticipants = function (id) {
+          if (state.adminParticipantUnsub) {
+            try {
+              state.adminParticipantUnsub();
+            } catch (_) {}
+            state.adminParticipantUnsub = null;
+          }
           state.adminActiveTournament = id;
           state.adminParticipants = [];
           renderAdmin();
-          try {
-            const snap = await db.collection("tournaments").doc(id).collection("participants").get();
-            state.adminParticipants = snap.docs
-              .map((d) => d.data())
-              .sort((a, b) => Number(a.slotNumber || 0) - Number(b.slotNumber || 0));
-            renderAdmin();
-          } catch (err) {
-            showToast(friendlyError(err), "error");
-          }
+          state.adminParticipantUnsub = db
+            .collection("tournaments")
+            .doc(id)
+            .collection("participants")
+            .onSnapshot(
+              (snap) => {
+                state.adminParticipants = snap.docs
+                  .map((d) => d.data())
+                  .sort((a, b) => Number(a.slotNumber || 0) - Number(b.slotNumber || 0));
+                if (state.adminOpen && state.adminActiveTournament === id) renderAdmin();
+              },
+              (err) => showToast(friendlyError(err), "error")
+            );
         };
 
         window.saveTournamentResults = async function (e, tournamentId) {
@@ -2900,6 +3199,9 @@
 
         window.openTournamentEditor = function (id = null) {
           const t = id ? state.tournaments.find((x) => x.id === id) || {} : {};
+          state.pendingImages.tournamentBanner = "";
+          const gameOptions = getAvailableCategories();
+          if (t.game && !gameOptions.includes(t.game)) gameOptions.push(t.game);
           openModal(
             `
             <div class="p-6">
@@ -2913,10 +3215,9 @@
                   <input name="title" required value="${escapeHtml(t.title || "")}" placeholder="e.g. Bermuda Squad Clash #1" class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
                 <div>
-                  <label class="block text-xs text-muted mb-1">Game</label>
+                  <label class="block text-xs text-muted mb-1">Game / Category</label>
                   <select name="game" class="bz-input w-full h-10 px-3 rounded-lg">
-                    <option value="Free Fire" ${t.game === "Free Fire" ? "selected" : ""}>Free Fire</option>
-                    <option value="BGMI" ${t.game === "BGMI" ? "selected" : ""}>BGMI</option>
+                    ${gameOptions.map((g) => `<option value="${escapeHtml(g)}" ${t.game === g ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
                   </select>
                 </div>
                 <div>
@@ -2971,9 +3272,11 @@
                   <label class="block text-xs text-muted mb-1">3rd Prize (₹)</label>
                   <input name="thirdPrize" type="number" min="0" value="${Number(t.thirdPrize || 0)}" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
                 </div>
-                <div>
-                  <label class="block text-xs text-muted mb-1">Banner Image URL (optional)</label>
-                  <input name="bannerUrl" value="${escapeHtml(t.bannerUrl || "")}" placeholder="https://..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                <div class="sm:col-span-2">
+                  <label class="block text-xs text-muted mb-1">Banner Image (URL or compressed upload to Firestore)</label>
+                  <input id="tournament-banner-url" name="bannerUrl" value="${escapeHtml(t.bannerUrl && !String(t.bannerUrl).startsWith("data:") ? t.bannerUrl : "")}" placeholder="https://... or upload below" class="bz-input w-full h-10 px-3 rounded-lg mb-2" />
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'tournamentBanner', 'tournament-banner-preview', 800, 'tournament-banner-url')" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="tournament-banner-preview">${t.bannerUrl ? `<div class="relative inline-block mt-2"><img src="${escapeHtml(getSafeUrl(t.bannerUrl))}" alt="Banner" class="h-20 rounded-lg border border-line object-cover" /></div>` : ""}</div>
                 </div>
                 <div>
                   <label class="block text-xs text-muted mb-1">Room ID</label>
@@ -3016,12 +3319,13 @@
             secondPrize: Number(fd.get("secondPrize") || 0),
             thirdPrize: Number(fd.get("thirdPrize") || 0),
             totalSlots: Number(fd.get("totalSlots") || 48),
-            bannerUrl: String(fd.get("bannerUrl") || "").trim(),
+            bannerUrl: state.pendingImages.tournamentBanner || String(fd.get("bannerUrl") || "").trim() || (id ? (state.tournaments.find((x) => x.id === id)?.bannerUrl || "") : ""),
             roomId: String(fd.get("roomId") || "").trim(),
             roomPassword: String(fd.get("roomPassword") || "").trim(),
             rules: String(fd.get("rules") || "").trim(),
             updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
           };
+          state.pendingImages.tournamentBanner = "";
           try {
             if (id) {
               await db.collection("tournaments").doc(id).update(payload);
@@ -3047,6 +3351,250 @@
           }
         };
 
+        function renderAdminCategories() {
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h2 class="font-display font-bold text-2xl text-ink">Game Categories</h2>
+                <p class="text-xs text-muted">Synced in real time from Firestore <code>categories</code> collection.</p>
+              </div>
+              <div class="flex items-center gap-2">
+                ${state.categories.length === 0 ? `<button type="button" onclick="seedDefaultCategories()" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold">Add Free Fire &amp; BGMI</button>` : ""}
+                <button type="button" onclick="openCategoryEditor()" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold flex items-center gap-1.5"><i class="fa-solid fa-plus"></i><span>New Category</span></button>
+              </div>
+            </div>
+            <div class="bz-card rounded-2xl divide-y divide-[var(--border-color)]">
+              ${
+                state.categories.length === 0
+                  ? `<div class="p-8 text-center text-xs text-muted">No categories saved in Firestore yet. Click "Add Free Fire &amp; BGMI" or create a custom category.</div>`
+                  : state.categories
+                      .map(
+                        (c) => `<div class="p-4 flex items-center justify-between gap-3">
+                          <div>
+                            <div class="text-sm font-semibold text-ink">${escapeHtml(c.name)}</div>
+                            <div class="text-xs text-muted">Order: ${Number(c.order || 0)} · ${c.active === false ? "Hidden" : "Active"}</div>
+                          </div>
+                          <button type="button" onclick="deleteCategory('${escapeHtml(c.id)}')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold text-rose-400">Delete</button>
+                        </div>`
+                      )
+                      .join("")
+              }
+            </div>
+          `;
+        }
+
+        window.seedDefaultCategories = async function () {
+          try {
+            await db.collection("categories").add({ name: "Free Fire", order: 1, active: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+            await db.collection("categories").add({ name: "BGMI", order: 2, active: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+            showToast("Default categories saved to Firestore.", "success");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        window.openCategoryEditor = function () {
+          openModal(`
+            <div class="p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="font-display font-bold text-2xl text-ink">New Category</h2>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg text-muted hover:text-ink"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <form onsubmit="saveCategory(event)" class="flex flex-col gap-3 text-sm">
+                <input name="name" required placeholder="e.g. Free Fire, BGMI, COD Mobile" class="bz-input h-10 px-3 rounded-lg" />
+                <input name="order" type="number" value="${state.categories.length + 1}" placeholder="Sort order" class="bz-input h-10 px-3 rounded-lg font-mono-num" />
+                <button type="submit" class="bz-btn-primary h-10 rounded-lg text-xs font-semibold">Save Category</button>
+              </form>
+            </div>
+          `);
+        };
+
+        window.saveCategory = async function (e) {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await db.collection("categories").add({
+              name: String(fd.get("name") || "").trim(),
+              order: Number(fd.get("order") || 0),
+              active: true,
+              createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            });
+            showToast("Category saved to Firestore.", "success");
+            closeModal();
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        window.deleteCategory = async function (id) {
+          try {
+            await db.collection("categories").doc(id).delete();
+            showToast("Category deleted.", "info");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        function renderAdminBanners() {
+          return `
+            <div class="flex items-center justify-between gap-3 mb-4">
+              <div>
+                <h2 class="font-display font-bold text-2xl text-ink">Home Banners</h2>
+                <p class="text-xs text-muted">Compressed Base64 images saved directly to Firestore <code>banners</code>.</p>
+              </div>
+              <button type="button" onclick="openBannerEditor()" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold flex items-center gap-1.5"><i class="fa-solid fa-plus"></i><span>New Banner</span></button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              ${
+                state.banners.length === 0
+                  ? `<div class="bz-card rounded-2xl p-8 text-center text-xs text-muted md:col-span-2 lg:col-span-3">No home banners yet.</div>`
+                  : state.banners
+                      .map(
+                        (b) => `<div class="bz-card rounded-2xl overflow-hidden flex flex-col">
+                          ${getSafeUrl(b.imageBase64 || b.imageUrl) ? `<img src="${escapeHtml(getSafeUrl(b.imageBase64 || b.imageUrl))}" alt="${escapeHtml(b.title || "Banner")}" class="h-32 w-full object-cover" />` : ""}
+                          <div class="p-4 flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                              <div class="text-sm font-semibold text-ink truncate">${escapeHtml(b.title || "Untitled Banner")}</div>
+                              <div class="text-xs text-muted">Order: ${Number(b.order || 0)}</div>
+                            </div>
+                            <button type="button" onclick="deleteBanner('${escapeHtml(b.id)}')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold text-rose-400">Delete</button>
+                          </div>
+                        </div>`
+                      )
+                      .join("")
+              }
+            </div>
+          `;
+        }
+
+        window.openBannerEditor = function () {
+          state.pendingImages.homeBanner = "";
+          openModal(`
+            <div class="p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="font-display font-bold text-2xl text-ink">New Banner</h2>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg text-muted hover:text-ink"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <form onsubmit="saveBanner(event)" class="flex flex-col gap-3 text-sm">
+                <input name="title" placeholder="Banner title (optional)" class="bz-input h-10 px-3 rounded-lg" />
+                <input name="linkUrl" placeholder="Click URL (optional)" class="bz-input h-10 px-3 rounded-lg" />
+                <input name="order" type="number" value="${state.banners.length + 1}" placeholder="Order" class="bz-input h-10 px-3 rounded-lg font-mono-num" />
+                <div>
+                  <label class="block text-xs text-muted mb-1">Upload Banner Image (compressed Base64)</label>
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'homeBanner', 'home-banner-preview', 860, 'home-banner-url')" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="home-banner-preview"></div>
+                </div>
+                <input id="home-banner-url" name="imageUrl" placeholder="Or paste image URL (optional)" class="bz-input h-10 px-3 rounded-lg" />
+                <button type="submit" class="bz-btn-primary h-10 rounded-lg text-xs font-semibold">Publish Banner</button>
+              </form>
+            </div>
+          `);
+        };
+
+        window.saveBanner = async function (e) {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const imageBase64 = state.pendingImages.homeBanner || "";
+          const imageUrl = String(fd.get("imageUrl") || "").trim();
+          if (!imageBase64 && !imageUrl) {
+            showToast("Please upload a banner image or provide an image URL.", "warning");
+            return;
+          }
+          try {
+            await db.collection("banners").add({
+              title: String(fd.get("title") || "").trim(),
+              linkUrl: String(fd.get("linkUrl") || "").trim(),
+              order: Number(fd.get("order") || 0),
+              imageBase64,
+              imageUrl,
+              active: true,
+              createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            });
+            state.pendingImages.homeBanner = "";
+            showToast("Banner published to Firestore.", "success");
+            closeModal();
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        window.deleteBanner = async function (id) {
+          try {
+            await db.collection("banners").doc(id).delete();
+            showToast("Banner removed.", "info");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        function renderAdminReferrals() {
+          return `
+            <div class="mb-4">
+              <h2 class="font-display font-bold text-2xl text-ink">Refer &amp; Earn Records (${state.adminReferrals.length})</h2>
+              <p class="text-xs text-muted">Approve pending referral rewards to credit the referrer's bonus balance in Firestore.</p>
+            </div>
+            <div class="bz-card rounded-2xl divide-y divide-[var(--border-color)]">
+              ${
+                state.adminReferrals.length === 0
+                  ? `<div class="p-8 text-center text-xs text-muted">No referral records yet.</div>`
+                  : state.adminReferrals
+                      .map(
+                        (r) => `<div class="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <div class="min-w-0">
+                            <div class="text-sm font-semibold text-ink">${escapeHtml(r.referredName || r.referredEmail || "Player")} joined via <span class="font-mono-num text-accent">${escapeHtml(r.referrerCode || "")}</span></div>
+                            <div class="text-xs text-muted">Referrer: ${escapeHtml(r.referrerName || r.referrerUid)} · Bonus: ${escapeHtml(formatCurrency(r.bonusAmount || 0))} · Status: ${escapeHtml(r.status || "pending")}</div>
+                          </div>
+                          ${
+                            r.status === "pending"
+                              ? `<button type="button" onclick="approveReferralBonus('${escapeHtml(r.id)}')" class="bz-btn-primary h-8 px-3 rounded-lg text-xs font-semibold shrink-0">Credit Referrer</button>`
+                              : `<span class="text-xs font-semibold text-emerald-400 shrink-0">${escapeHtml(r.status || "completed")}</span>`
+                          }
+                        </div>`
+                      )
+                      .join("")
+              }
+            </div>
+          `;
+        }
+
+        window.approveReferralBonus = async function (refId) {
+          try {
+            const refDoc = db.collection("referrals").doc(refId);
+            await db.runTransaction(async (txn) => {
+              const snap = await txn.get(refDoc);
+              if (!snap.exists) throw new Error("Referral record not found.");
+              const data = snap.data();
+              if (data.status !== "pending") throw new Error("Already processed.");
+              const bonus = Number(data.bonusAmount || 0);
+              const uRef = db.collection("users").doc(data.referrerUid);
+              txn.update(refDoc, {
+                status: "completed",
+                creditedAt: firebase.firestore.FieldValue.serverTimestamp(),
+              });
+              txn.update(uRef, {
+                bonusBalance: firebase.firestore.FieldValue.increment(bonus),
+                referralCount: firebase.firestore.FieldValue.increment(1),
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+              });
+              if (bonus > 0) {
+                const txRef = db.collection("transactions").doc();
+                txn.set(txRef, {
+                  uid: data.referrerUid,
+                  userName: data.referrerName || "",
+                  type: "bonus",
+                  amount: bonus,
+                  status: "completed",
+                  note: `Referral reward for inviting ${data.referredName || data.referredEmail || "player"}`,
+                  createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                });
+              }
+            });
+            showToast("Referrer bonus credited!", "success");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
         function renderAdminTransactions() {
           const pending = state.adminTransactions.filter((t) => t.status === "pending");
           const recent = state.adminTransactions.filter((t) => t.status !== "pending").slice(0, 30);
@@ -3058,16 +3606,17 @@
                 <div class="text-xs text-muted truncate">${escapeHtml(t.userName || t.userEmail || t.uid)} · ${escapeHtml(t.note || t.utr || t.upiId || "")}</div>
                 <div class="text-[11px] text-muted mt-0.5">${escapeHtml(formatDate(t.createdAt))} · Status: ${escapeHtml(t.status || "pending")}</div>
               </div>
-              ${
-                showActions
-                  ? `<div class="flex items-center gap-2 shrink-0">
-                      ${t.utr ? `<button type="button" onclick="copyText('${escapeHtml(t.utr)}', 'UTR')" class="bz-btn-ghost h-8 px-2.5 rounded-lg text-[11px] font-semibold">Copy UTR</button>` : ""}
-                      ${t.upiId ? `<button type="button" onclick="copyText('${escapeHtml(t.upiId)}', 'UPI')" class="bz-btn-ghost h-8 px-2.5 rounded-lg text-[11px] font-semibold">Copy UPI</button>` : ""}
-                      <button type="button" onclick="processTransaction('${escapeHtml(t.id)}', 'approved')" class="bz-btn-primary h-8 px-3 rounded-lg text-xs font-semibold">Approve</button>
-                      <button type="button" onclick="processTransaction('${escapeHtml(t.id)}', 'rejected')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold text-rose-400">Reject</button>
-                    </div>`
-                  : ""
-              }
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                ${t.screenshotBase64 ? `<button type="button" onclick="openTxScreenshot('${escapeHtml(t.id)}')" class="bz-btn-ghost h-8 px-2.5 rounded-lg text-[11px] font-semibold">Screenshot</button>` : ""}
+                ${
+                  showActions
+                    ? `${t.utr ? `<button type="button" onclick="copyText('${escapeHtml(t.utr)}', 'UTR')" class="bz-btn-ghost h-8 px-2.5 rounded-lg text-[11px] font-semibold">Copy UTR</button>` : ""}
+                       ${t.upiId ? `<button type="button" onclick="copyText('${escapeHtml(t.upiId)}', 'UPI')" class="bz-btn-ghost h-8 px-2.5 rounded-lg text-[11px] font-semibold">Copy UPI</button>` : ""}
+                       <button type="button" onclick="processTransaction('${escapeHtml(t.id)}', 'approved')" class="bz-btn-primary h-8 px-3 rounded-lg text-xs font-semibold">Approve</button>
+                       <button type="button" onclick="processTransaction('${escapeHtml(t.id)}', 'rejected')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold text-rose-400">Reject</button>`
+                    : ""
+                }
+              </div>
             </div>`;
 
           return `
@@ -3081,6 +3630,13 @@
             </div>
           `;
         }
+
+        window.openTxScreenshot = function (txId) {
+          const tx = state.adminTransactions.find((x) => x.id === txId);
+          if (tx && tx.screenshotBase64) {
+            openImageLightbox(tx.screenshotBase64, `Payment Screenshot — ${formatCurrency(tx.amount)}`);
+          }
+        };
 
         window.processTransaction = async function (txId, decision) {
           try {
@@ -3132,13 +3688,12 @@
             .map(
               (u) => `<div class="p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                 <div class="min-w-0">
-                  <div class="text-sm font-semibold text-ink">${escapeHtml(u.name || "Player")} ${u.role === "admin" ? '<span class="text-xs text-accent ml-1">Admin</span>' : ""} ${u.banned ? '<span class="text-xs text-rose-400 ml-1">Banned</span>' : ""}</div>
+                  <div class="text-sm font-semibold text-ink">${escapeHtml(u.name || "Player")} ${String(u.email || "").toLowerCase() === ADMIN_EMAIL ? '<span class="text-xs text-accent ml-1">Admin</span>' : ""} ${u.banned ? '<span class="text-xs text-rose-400 ml-1">Banned</span>' : ""}</div>
                   <div class="text-xs text-muted truncate">${escapeHtml(u.email || "")} · IGN: ${escapeHtml(u.ign || "—")} · Total: <span class="font-mono-num text-ink">${escapeHtml(formatCurrency(getTotalBalance(u)))}</span></div>
                 </div>
                 <div class="flex flex-wrap gap-2 shrink-0">
                   <button type="button" onclick="openUserAdjustModal('${escapeHtml(u.id)}')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold">Adjust Wallet</button>
                   <button type="button" onclick="toggleUserBan('${escapeHtml(u.id)}', ${!u.banned})" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold ${u.banned ? "text-emerald-400" : "text-rose-400"}">${u.banned ? "Unban" : "Ban"}</button>
-                  <button type="button" onclick="toggleUserAdmin('${escapeHtml(u.id)}', '${u.role === "admin" ? "user" : "admin"}')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold">${u.role === "admin" ? "Remove Admin" : "Make Admin"}</button>
                 </div>
               </div>`
             )
@@ -3235,15 +3790,6 @@
           }
         };
 
-        window.toggleUserAdmin = async function (uid, role) {
-          try {
-            await db.collection("users").doc(uid).update({ role });
-            showToast(`User role updated to ${role}.`, "success");
-          } catch (err) {
-            showToast(friendlyError(err), "error");
-          }
-        };
-
         function renderAdminPromotions() {
           return `
             <div class="flex items-center justify-between gap-3 mb-4">
@@ -3271,6 +3817,7 @@
         }
 
         window.openPromoEditor = function () {
+          state.pendingImages.promoBanner = "";
           openModal(`
             <div class="p-6">
               <div class="flex items-center justify-between mb-4">
@@ -3282,7 +3829,12 @@
                 <input name="badgeText" placeholder="Label (e.g. Weekend Bonus)" class="bz-input h-10 px-3 rounded-lg" />
                 <input name="code" placeholder="Promo code (optional)" class="bz-input h-10 px-3 rounded-lg font-mono-num uppercase" />
                 <input name="validUntil" placeholder="Valid till (e.g. Dec 31)" class="bz-input h-10 px-3 rounded-lg" />
-                <input name="bannerUrl" placeholder="Banner image URL (optional)" class="bz-input h-10 px-3 rounded-lg" />
+                <div>
+                  <label class="block text-xs text-muted mb-1">Banner Image (compressed upload or URL)</label>
+                  <input id="promo-banner-url" name="bannerUrl" placeholder="https://... or upload below" class="bz-input w-full h-10 px-3 rounded-lg mb-2" />
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'promoBanner', 'promo-banner-preview', 800, 'promo-banner-url')" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="promo-banner-preview"></div>
+                </div>
                 <input name="linkUrl" placeholder="External link URL (optional)" class="bz-input h-10 px-3 rounded-lg" />
                 <textarea name="description" rows="3" required placeholder="Offer details..." class="bz-input p-3 rounded-lg text-xs"></textarea>
                 <button type="submit" class="bz-btn-primary h-10 rounded-lg text-xs font-semibold">Publish Promotion</button>
@@ -3300,12 +3852,13 @@
               badgeText: String(fd.get("badgeText") || "Offer").trim(),
               code: String(fd.get("code") || "").trim().toUpperCase(),
               validUntil: String(fd.get("validUntil") || "").trim(),
-              bannerUrl: String(fd.get("bannerUrl") || "").trim(),
+              bannerUrl: state.pendingImages.promoBanner || String(fd.get("bannerUrl") || "").trim(),
               linkUrl: String(fd.get("linkUrl") || "").trim(),
               description: String(fd.get("description") || "").trim(),
               active: true,
               createdAt: firebase.firestore.FieldValue.serverTimestamp(),
             });
+            state.pendingImages.promoBanner = "";
             showToast("Promotion published.", "success");
             closeModal();
           } catch (err) {
@@ -3453,8 +4006,10 @@
                   <input name="upiId" value="${escapeHtml(s.upiId || "")}" placeholder="merchant@upi" class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
                 <div>
-                  <label class="block text-xs text-muted mb-1">UPI QR Code Image URL</label>
-                  <input name="upiQrUrl" value="${escapeHtml(s.upiQrUrl || "")}" placeholder="https://..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                  <label class="block text-xs text-muted mb-1">UPI QR Code (URL or upload compressed image)</label>
+                  <input id="settings-qr-url" name="upiQrUrl" value="${escapeHtml(s.upiQrUrl && !String(s.upiQrUrl).startsWith("data:") ? s.upiQrUrl : "")}" placeholder="https://... or upload below" class="bz-input w-full h-10 px-3 rounded-lg mb-2" />
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'upiQr', 'settings-qr-preview', 520, 'settings-qr-url')" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="settings-qr-preview">${s.upiQrUrl ? `<img src="${escapeHtml(getSafeUrl(s.upiQrUrl))}" alt="QR" class="h-20 w-20 object-contain bg-white rounded-lg p-1 mt-2 border border-line" />` : ""}</div>
                 </div>
                 <div>
                   <label class="block text-xs text-muted mb-1">Min Deposit (₹)</label>
@@ -3511,7 +4066,7 @@
           const payload = {
             announcement: String(fd.get("announcement") || "").trim(),
             upiId: String(fd.get("upiId") || "").trim(),
-            upiQrUrl: String(fd.get("upiQrUrl") || "").trim(),
+            upiQrUrl: state.pendingImages.upiQr || String(fd.get("upiQrUrl") || "").trim() || state.settings.upiQrUrl || "",
             minDeposit: Number(fd.get("minDeposit") || 10),
             minWithdraw: Number(fd.get("minWithdraw") || 50),
             referralBonus: Number(fd.get("referralBonus") || 10),
@@ -3526,6 +4081,7 @@
           };
           try {
             await db.collection("settings").doc("general").set(payload, { merge: true });
+            state.pendingImages.upiQr = "";
             state.settings = { ...DEFAULT_SETTINGS, ...payload };
             state.announcementDismissed = false;
             renderAnnouncement();
@@ -3541,12 +4097,17 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isSignedIn() { return request.auth != null; }
     function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.email.lower() == 'ratikanta756131@gmail.com' ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-      );
+      return isSignedIn() && request.auth.token.email.lower() == 'ratikanta756131@gmail.com';
     }
     match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /categories/{catId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /banners/{bannerId} {
       allow read: if true;
       allow write: if isAdmin();
     }
@@ -3567,6 +4128,11 @@ service cloud.firestore {
     match /registrations/{rid} {
       allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+    match /referrals/{refId} {
+      allow read: if isSignedIn() && (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.referredUid == request.auth.uid;
       allow update, delete: if isAdmin();
     }
     match /transactions/{txId} {
