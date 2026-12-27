@@ -432,7 +432,7 @@
           upiId: "",
           upiName: "BrikZo Esports",
           upiQrUrl: "",
-          minDeposit: 10,
+          minDeposit: 50,
           minWithdraw: 50,
           referralBonus: 10,
           supportWhatsapp: "",
@@ -631,20 +631,58 @@
           }, 3400);
         }
 
-        function copyText(text, label = "Copied") {
+        function getMinDeposit() {
+          return Math.max(50, Number(state.settings.minDeposit || 50));
+        }
+
+        function normalizeWhatsappUrl(val) {
+          const raw = String(val || "").trim();
+          if (!raw) return "";
+          if (/^https?:\/\//i.test(raw)) return raw;
+          const digits = raw.replace(/\D/g, "");
+          return digits.length >= 7 ? `https://wa.me/${digits}` : "";
+        }
+
+        function normalizeTelegramUrl(val) {
+          const raw = String(val || "").trim();
+          if (!raw) return "";
+          if (/^https?:\/\//i.test(raw)) return raw;
+          const handle = raw.replace(/^@+/, "").trim();
+          return handle ? `https://t.me/${handle}` : "";
+        }
+
+        function flashCopiedButton(btn) {
+          if (!btn) return;
+          if (!btn.dataset.origHtml) {
+            btn.dataset.origHtml = btn.innerHTML;
+          }
+          if (btn._copyTimer) clearTimeout(btn._copyTimer);
+          btn.innerHTML = `<i class="fa-solid fa-check"></i><span>Copied!</span>`;
+          btn.classList.add("text-emerald-400");
+          btn._copyTimer = setTimeout(() => {
+            btn.innerHTML = btn.dataset.origHtml;
+            btn.classList.remove("text-emerald-400");
+          }, 2000);
+        }
+
+        function copyText(text, label = "Copied", btn = null) {
           const value = String(text || "");
           if (!value) return;
+          const onDone = () => {
+            flashCopiedButton(btn);
+            showToast(`${label} copied`, "success");
+          };
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard
               .writeText(value)
-              .then(() => showToast(`${label}: ${value.length > 28 ? value.slice(0, 28) + "…" : value}`, "success"))
-              .catch(() => fallbackCopy(value, label));
+              .then(onDone)
+              .catch(() => fallbackCopy(value, label, btn));
           } else {
-            fallbackCopy(value, label);
+            fallbackCopy(value, label, btn);
           }
         }
 
-        function fallbackCopy(value, label) {
+        function fallbackCopy(value, label, btn = null) {
           const ta = document.createElement("textarea");
           ta.value = value;
           ta.style.position = "fixed";
@@ -654,6 +692,7 @@
           ta.select();
           try {
             document.execCommand("copy");
+            flashCopiedButton(btn);
             showToast(`${label} copied`, "success");
           } catch (_) {
             showToast("Unable to copy automatically", "warning");
@@ -1614,7 +1653,35 @@
                     <p class="text-sm text-muted mt-1">Join a Free Fire or BGMI room from the Home screen to see it here.</p>
                     <button type="button" onclick="switchTab('home')" class="bz-btn-primary h-10 px-5 rounded-lg text-xs font-semibold mt-4">Explore Tournaments</button>
                   </div>`
-                : `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">${list.map(renderTournamentCard).join("")}</div>`
+                : `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">${list
+                    .map((t) => {
+                      const hasRoom = Boolean(t.roomId) && t.status !== "completed";
+                      if (!hasRoom) return renderTournamentCard(t);
+                      return `<div class="flex flex-col gap-2">
+                        ${renderTournamentCard(t)}
+                        <div class="bz-card rounded-xl p-3 grid grid-cols-2 gap-2">
+                          <div class="bz-input rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0">
+                            <div class="min-w-0">
+                              <div class="text-[10px] text-muted">Room ID</div>
+                              <div class="font-mono-num font-semibold text-xs text-ink truncate">${escapeHtml(t.roomId)}</div>
+                            </div>
+                            <button type="button" onclick="copyText('${escapeHtml(t.roomId)}', 'Room ID', this)" class="text-accent text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-1.5 py-1 rounded hover:bg-[var(--accent-soft)] transition-colors">
+                              <i class="fa-regular fa-copy"></i><span>Copy</span>
+                            </button>
+                          </div>
+                          <div class="bz-input rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0">
+                            <div class="min-w-0">
+                              <div class="text-[10px] text-muted">Password</div>
+                              <div class="font-mono-num font-semibold text-xs text-ink truncate">${escapeHtml(t.roomPassword || "—")}</div>
+                            </div>
+                            <button type="button" onclick="copyText('${escapeHtml(t.roomPassword || "")}', 'Room Password', this)" class="text-accent text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-1.5 py-1 rounded hover:bg-[var(--accent-soft)] transition-colors">
+                              <i class="fa-regular fa-copy"></i><span>Copy</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>`;
+                    })
+                    .join("")}</div>`
             }
           `;
         }
@@ -1629,11 +1696,11 @@
           const refBonus = Number(state.settings.referralBonus || 10);
           const activePromos = state.promotions.filter((p) => p.active !== false);
           const socials = [
-            { label: "Telegram", icon: "fa-brands fa-telegram", url: state.settings.supportTelegram },
-            { label: "WhatsApp", icon: "fa-brands fa-whatsapp", url: state.settings.supportWhatsapp },
-            { label: "YouTube", icon: "fa-brands fa-youtube", url: state.settings.supportYoutube },
-            { label: "Instagram", icon: "fa-brands fa-instagram", url: state.settings.supportInstagram },
-          ].filter((s) => getSafeUrl(s.url));
+            { label: "Telegram", icon: "fa-brands fa-telegram", url: normalizeTelegramUrl(state.settings.supportTelegram) },
+            { label: "WhatsApp", icon: "fa-brands fa-whatsapp", url: normalizeWhatsappUrl(state.settings.supportWhatsapp) },
+            { label: "YouTube", icon: "fa-brands fa-youtube", url: getSafeUrl(state.settings.supportYoutube) },
+            { label: "Instagram", icon: "fa-brands fa-instagram", url: getSafeUrl(state.settings.supportInstagram) },
+          ].filter((s) => s.url);
 
           return `
             <div class="mb-5">
@@ -1950,7 +2017,7 @@
                   <i class="fa-solid fa-arrow-up-from-bracket"></i><span>Withdraw Winnings</span>
                 </button>
                 <p class="text-[11px] text-muted text-center">
-                  Min deposit ${escapeHtml(formatCurrency(state.settings.minDeposit || 10))} · Min withdraw ${escapeHtml(formatCurrency(state.settings.minWithdraw || 50))}
+                  Min deposit ${escapeHtml(formatCurrency(getMinDeposit()))} · Min withdraw ${escapeHtml(formatCurrency(state.settings.minWithdraw || 50))}
                 </p>
               </section>
             </div>
@@ -2406,14 +2473,18 @@
                                   <div class="text-[10px] text-muted">Room ID</div>
                                   <div class="font-mono-num font-bold text-sm text-ink truncate">${escapeHtml(t.roomId)}</div>
                                 </div>
-                                <button type="button" onclick="copyText('${escapeHtml(t.roomId)}', 'Room ID')" class="text-accent text-xs font-semibold px-2 py-1">Copy</button>
+                                <button type="button" onclick="copyText('${escapeHtml(t.roomId)}', 'Room ID', this)" class="text-accent text-xs font-semibold px-2 py-1 rounded inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-[var(--accent-soft)] transition-colors">
+                                  <i class="fa-regular fa-copy"></i><span>Copy</span>
+                                </button>
                               </div>
                               <div class="bz-input rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                                 <div class="min-w-0">
-                                  <div class="text-[10px] text-muted">Password</div>
+                                  <div class="text-[10px] text-muted">Room Password</div>
                                   <div class="font-mono-num font-bold text-sm text-ink truncate">${escapeHtml(t.roomPassword || "—")}</div>
                                 </div>
-                                <button type="button" onclick="copyText('${escapeHtml(t.roomPassword || "")}', 'Password')" class="text-accent text-xs font-semibold px-2 py-1">Copy</button>
+                                <button type="button" onclick="copyText('${escapeHtml(t.roomPassword || "")}', 'Password', this)" class="text-accent text-xs font-semibold px-2 py-1 rounded inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-[var(--accent-soft)] transition-colors">
+                                  <i class="fa-regular fa-copy"></i><span>Copy</span>
+                                </button>
                               </div>
                             </div>`
                           : `<p class="text-xs text-muted">Room ID and password will appear here before the match starts.</p>`
@@ -2647,7 +2718,7 @@
             openAuthModal("login");
             return;
           }
-          const minDep = Number(state.settings.minDeposit || 10);
+          const minDep = getMinDeposit();
           const upiId = String(state.settings.upiId || "").trim();
           const qrUrl = getSafeUrl(state.settings.upiQrUrl);
 
@@ -2666,9 +2737,11 @@
                       ${
                         upiId
                           ? `<div class="text-[11px] text-muted">Pay via UPI to</div>
-                             <div class="flex items-center justify-center gap-2 mt-1">
+                             <div class="flex items-center justify-center gap-2 mt-1.5 flex-wrap">
                                <span class="font-mono-num font-bold text-sm text-ink">${escapeHtml(upiId)}</span>
-                               <button type="button" onclick="copyText('${escapeHtml(upiId)}', 'UPI ID')" class="text-xs font-semibold text-accent hover:underline">Copy</button>
+                               <button type="button" onclick="copyText('${escapeHtml(upiId)}', 'UPI ID', this)" class="text-xs font-semibold text-accent inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line hover:bg-[var(--accent-soft)] transition-colors whitespace-nowrap shrink-0">
+                                 <i class="fa-regular fa-copy"></i><span>Copy</span>
+                               </button>
                              </div>`
                           : ""
                       }
@@ -2679,8 +2752,8 @@
 
               <form onsubmit="handleDepositSubmit(event)" class="flex flex-col gap-3.5">
                 <div>
-                  <label class="block text-xs font-medium text-muted mb-1.5">Amount (₹)</label>
-                  <input id="deposit-amount" name="amount" type="number" min="${minDep}" step="1" required placeholder="Min ₹${minDep}" class="bz-input w-full h-11 px-3.5 rounded-lg text-sm font-mono-num" />
+                  <label class="block text-xs font-medium text-muted mb-1.5">Amount (₹) · Min deposit ₹${minDep}</label>
+                  <input id="deposit-amount" name="amount" type="number" min="${minDep}" step="1" required placeholder="Min deposit ₹${minDep}" class="bz-input w-full h-11 px-3.5 rounded-lg text-sm font-mono-num" />
                   <div class="grid grid-cols-5 gap-2 mt-2">
                     ${[50, 100, 200, 500, 1000]
                       .map((amt) => `<button type="button" onclick="document.getElementById('deposit-amount').value=${amt}" class="bz-btn-ghost h-8 rounded-lg text-[11px] font-mono-num font-semibold">₹${amt}</button>`)
@@ -2710,7 +2783,7 @@
           const fd = new FormData(e.target);
           const amount = Number(fd.get("amount") || 0);
           const utr = String(fd.get("utr") || "").trim();
-          const minDep = Number(state.settings.minDeposit || 10);
+          const minDep = getMinDeposit();
           if (amount < minDep) {
             showToast(`Minimum deposit is ${formatCurrency(minDep)}.`, "warning");
             btn.disabled = false;
@@ -2844,29 +2917,40 @@
           } else if (type === "support") {
             title = "Help & Support";
             const items = [
-              { label: "WhatsApp", val: state.settings.supportWhatsapp, icon: "fa-brands fa-whatsapp" },
-              { label: "Telegram", val: state.settings.supportTelegram, icon: "fa-brands fa-telegram" },
-              { label: "YouTube", val: state.settings.supportYoutube, icon: "fa-brands fa-youtube" },
-              { label: "Instagram", val: state.settings.supportInstagram, icon: "fa-brands fa-instagram" },
-            ].filter((x) => getSafeUrl(x.val));
+              { label: "WhatsApp Support", url: normalizeWhatsappUrl(state.settings.supportWhatsapp), sub: state.settings.supportWhatsapp, icon: "fa-brands fa-whatsapp" },
+              { label: "Telegram Support", url: normalizeTelegramUrl(state.settings.supportTelegram), sub: state.settings.supportTelegram, icon: "fa-brands fa-telegram" },
+              { label: "YouTube Channel", url: getSafeUrl(state.settings.supportYoutube), sub: "", icon: "fa-brands fa-youtube" },
+              { label: "Instagram", url: getSafeUrl(state.settings.supportInstagram), sub: "", icon: "fa-brands fa-instagram" },
+            ].filter((x) => x.url);
+            const emailVal = String(state.settings.supportEmail || "").trim();
             body = `
               <p class="text-sm text-muted mb-4">Need help with a room password, match result, or wallet request? Reach out through our official channels.</p>
               <div class="flex flex-col gap-2.5">
                 ${items
                   .map(
-                    (x) => `<a href="${escapeHtml(getSafeUrl(x.val))}" target="_blank" rel="noopener noreferrer" class="bz-btn-ghost h-11 px-4 rounded-lg text-sm font-semibold flex items-center gap-3">
-                      <i class="${x.icon} text-accent text-base w-5 text-center"></i><span>${escapeHtml(x.label)}</span>
+                    (x) => `<a href="${escapeHtml(x.url)}" target="_blank" rel="noopener noreferrer" class="bz-btn-ghost min-h-[44px] px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center justify-between gap-3">
+                      <span class="flex items-center gap-3 min-w-0">
+                        <i class="${x.icon} text-accent text-base w-5 text-center shrink-0"></i>
+                        <span class="truncate">${escapeHtml(x.label)}</span>
+                      </span>
+                      <i class="fa-solid fa-arrow-up-right-from-square text-xs text-muted shrink-0"></i>
                     </a>`
                   )
                   .join("")}
                 ${
-                  state.settings.supportEmail
-                    ? `<button type="button" onclick="copyText('${escapeHtml(state.settings.supportEmail)}', 'Support email')" class="bz-btn-ghost h-11 px-4 rounded-lg text-sm font-semibold flex items-center gap-3">
-                        <i class="fa-regular fa-envelope text-accent text-base w-5 text-center"></i><span class="truncate">${escapeHtml(state.settings.supportEmail)}</span>
-                      </button>`
+                  emailVal
+                    ? `<div class="bz-btn-ghost min-h-[44px] px-4 py-2 rounded-lg text-sm font-semibold flex items-center justify-between gap-2">
+                        <a href="mailto:${escapeHtml(emailVal)}" class="flex items-center gap-3 min-w-0 flex-1 hover:text-accent transition-colors">
+                          <i class="fa-regular fa-envelope text-accent text-base w-5 text-center shrink-0"></i>
+                          <span class="truncate">${escapeHtml(emailVal)}</span>
+                        </a>
+                        <button type="button" onclick="copyText('${escapeHtml(emailVal)}', 'Support email', this)" class="text-accent text-xs font-semibold inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--accent-soft)] whitespace-nowrap shrink-0">
+                          <i class="fa-regular fa-copy"></i><span>Copy</span>
+                        </button>
+                      </div>`
                     : ""
                 }
-                ${items.length === 0 && !state.settings.supportEmail ? `<p class="text-xs text-muted">Support contacts have not been added yet in Admin Settings.</p>` : ""}
+                ${items.length === 0 && !emailVal ? `<p class="text-xs text-muted">Support contacts have not been added yet in Admin Settings.</p>` : ""}
               </div>
             `;
           }
@@ -4013,7 +4097,7 @@
                 </div>
                 <div>
                   <label class="block text-xs text-muted mb-1">Min Deposit (₹)</label>
-                  <input name="minDeposit" type="number" min="1" value="${Number(s.minDeposit || 10)}" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                  <input name="minDeposit" type="number" min="50" value="${Math.max(50, Number(s.minDeposit || 50))}" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
                 </div>
                 <div>
                   <label class="block text-xs text-muted mb-1">Min Withdrawal (₹)</label>
@@ -4027,25 +4111,29 @@
                   <label class="block text-xs text-muted mb-1">OneSignal App ID</label>
                   <input name="onesignalAppId" value="${escapeHtml(s.onesignalAppId || "")}" placeholder="UUID from OneSignal" class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
-                <div>
-                  <label class="block text-xs text-muted mb-1">Telegram URL</label>
-                  <input name="supportTelegram" value="${escapeHtml(s.supportTelegram || "")}" placeholder="https://t.me/..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                <div class="sm:col-span-2 pt-2 border-t border-line">
+                  <h3 class="font-display font-bold text-lg text-ink">Help &amp; Support Contacts</h3>
+                  <p class="text-xs text-muted">Displayed automatically inside the Help &amp; Support modal.</p>
                 </div>
                 <div>
-                  <label class="block text-xs text-muted mb-1">WhatsApp URL</label>
-                  <input name="supportWhatsapp" value="${escapeHtml(s.supportWhatsapp || "")}" placeholder="https://wa.me/..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                  <label class="block text-xs text-muted mb-1">Support WhatsApp Link / Number</label>
+                  <input name="supportWhatsapp" value="${escapeHtml(s.supportWhatsapp || "")}" placeholder="+91 9876543210 or https://wa.me/..." class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
                 <div>
-                  <label class="block text-xs text-muted mb-1">YouTube URL</label>
-                  <input name="supportYoutube" value="${escapeHtml(s.supportYoutube || "")}" placeholder="https://youtube.com/..." class="bz-input w-full h-10 px-3 rounded-lg" />
-                </div>
-                <div>
-                  <label class="block text-xs text-muted mb-1">Instagram URL</label>
-                  <input name="supportInstagram" value="${escapeHtml(s.supportInstagram || "")}" placeholder="https://instagram.com/..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                  <label class="block text-xs text-muted mb-1">Support Telegram Link</label>
+                  <input name="supportTelegram" value="${escapeHtml(s.supportTelegram || "")}" placeholder="https://t.me/... or @channel" class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
                 <div class="sm:col-span-2">
                   <label class="block text-xs text-muted mb-1">Support Email</label>
                   <input name="supportEmail" type="email" value="${escapeHtml(s.supportEmail || "")}" placeholder="support@brikzo.com" class="bz-input w-full h-10 px-3 rounded-lg" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">YouTube URL (optional)</label>
+                  <input name="supportYoutube" value="${escapeHtml(s.supportYoutube || "")}" placeholder="https://youtube.com/..." class="bz-input w-full h-10 px-3 rounded-lg" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Instagram URL (optional)</label>
+                  <input name="supportInstagram" value="${escapeHtml(s.supportInstagram || "")}" placeholder="https://instagram.com/..." class="bz-input w-full h-10 px-3 rounded-lg" />
                 </div>
                 <div class="sm:col-span-2">
                   <label class="block text-xs text-muted mb-1">Default Match Rules</label>
@@ -4067,7 +4155,7 @@
             announcement: String(fd.get("announcement") || "").trim(),
             upiId: String(fd.get("upiId") || "").trim(),
             upiQrUrl: state.pendingImages.upiQr || String(fd.get("upiQrUrl") || "").trim() || state.settings.upiQrUrl || "",
-            minDeposit: Number(fd.get("minDeposit") || 10),
+            minDeposit: Math.max(50, Number(fd.get("minDeposit") || 50)),
             minWithdraw: Number(fd.get("minWithdraw") || 50),
             referralBonus: Number(fd.get("referralBonus") || 10),
             onesignalAppId: String(fd.get("onesignalAppId") || "").trim(),
