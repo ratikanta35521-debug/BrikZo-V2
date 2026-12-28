@@ -9,6 +9,13 @@
     <meta property="og:description" content="Compete in daily Free Fire and BGMI custom room tournaments on BrikZo." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BrikZo" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="icon" type="image/png" href="logo.png" />
 
     <!-- Fonts: Barlow Condensed (Display) + Plus Jakarta Sans (Body) + JetBrains Mono (Tabular Numerals) -->
@@ -4531,6 +4538,17 @@ service cloud.firestore {
           render();
         }
       })();
+    </script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker
+            .register("/sw.js", { scope: "/" })
+            .catch(function (err) {
+              console.warn("Service worker registration failed:", err);
+            });
+        });
+      }
     </script>
   </body>
 </html>
