@@ -94,7 +94,8 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname === "/sw.js" ||
-    url.pathname === "/OneSignalSDKWorker.js"
+    url.pathname === "/OneSignalSDKWorker.js" ||
+    url.pathname.toLowerCase().endsWith(".apk")
   ) {
     return;
   }

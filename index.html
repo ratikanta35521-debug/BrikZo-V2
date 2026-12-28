@@ -355,6 +355,26 @@
       </div>
     </nav>
 
+    <!-- Install / Download BrikZo App Banner -->
+    <div id="pwa-install-banner" class="hidden fixed left-3 right-3 bottom-[68px] md:left-auto md:right-5 md:bottom-5 md:w-[380px] z-40 bz-card rounded-2xl p-3.5" style="border-color: var(--border-strong);" role="region" aria-label="Install BrikZo App">
+      <div class="flex items-center gap-3">
+        <img src="logo.png" alt="BrikZo" decoding="async" class="h-10 w-10 rounded-lg bg-white p-1 shrink-0 object-contain" />
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold text-ink leading-snug">Get the BrikZo App — Fast &amp; Ad-Free!</div>
+          <div class="text-[11px] text-muted truncate mt-0.5">Launch instantly from your home screen.</div>
+        </div>
+        <button type="button" onclick="dismissInstallBanner()" class="w-7 h-7 rounded-lg text-muted hover:text-ink flex items-center justify-center shrink-0" aria-label="Dismiss install banner">
+          <i class="fa-solid fa-xmark text-xs"></i>
+        </button>
+      </div>
+      <div class="mt-3 flex items-center gap-2">
+        <button type="button" onclick="handleInstallAppClick()" class="bz-btn-primary flex-1 h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2">
+          <i class="fa-solid fa-download"></i>
+          <span>Install / Download App</span>
+        </button>
+      </div>
+    </div>
+
     <!-- Modal Container -->
     <div id="modal-root" class="fixed inset-0 z-50 hidden"></div>
 
@@ -469,6 +489,19 @@
           rulesText:
             "1. Join the custom room at least 5 minutes before match start time.\n2. Emulators, hacks, scripts, and teaming are strictly prohibited and lead to account suspension.\n3. Enter your exact in-game name (IGN) and numeric UID when joining.\n4. Sharing room ID and password with unregistered players results in immediate disqualification.\n5. Prizes are credited to your winning balance after match result verification.",
           onesignalAppId: "",
+        };
+
+        function isStandaloneApp() {
+          return (
+            (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+            window.navigator.standalone === true
+          );
+        }
+
+        const pwaState = {
+          deferredPrompt: null,
+          installed: isStandaloneApp(),
+          dismissed: false,
         };
 
         // ============================================================
@@ -1368,6 +1401,9 @@
             if (state.authLoading) splash.classList.remove("hidden");
             else splash.classList.add("hidden");
           }
+          if (!state.authLoading && typeof syncInstallBanner === "function") {
+            syncInstallBanner();
+          }
         }
 
         // Auth state listener
@@ -1421,8 +1457,17 @@
         function updateHeaderAction() {
           const container = document.getElementById("header-action");
           if (!container || state.authLoading) return;
+          const installBtn = !pwaState.installed
+            ? `<button type="button" onclick="handleInstallAppClick()" class="bz-btn-ghost h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Download BrikZo App" aria-label="Download App">
+                <i class="fa-solid fa-download text-accent"></i>
+                <span class="${isAdmin() && state.user ? "hidden lg:inline" : "hidden sm:inline"}">Download App</span>
+              </button>`
+            : "";
           if (!state.user) {
-            container.innerHTML = `<button type="button" onclick="openAuthModal('login')" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">Sign In</button>`;
+            container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
+              ${installBtn}
+              <button type="button" onclick="openAuthModal('login')" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">Sign In</button>
+            </div>`;
           } else {
             const total = getTotalBalance(state.userProfile);
             const adminBtn = isAdmin()
@@ -1431,6 +1476,7 @@
                 </button>`
               : "";
             container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
+              ${installBtn}
               ${adminBtn}
               <button type="button" data-nav="wallet" class="bz-btn-ghost h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
                 <i class="fa-solid fa-wallet text-accent"></i>
@@ -4527,7 +4573,105 @@ service cloud.firestore {
         });
 
         // ============================================================
-        // 11. Boot Application
+        // 11. PWA Install Prompt & Download Banner
+        // ============================================================
+        function isMobileBrowser() {
+          const ua = (navigator.userAgent || "").toLowerCase();
+          return /android|iphone|ipad|ipod|mobile/.test(ua) || (window.matchMedia && window.matchMedia("(max-width: 767px)").matches);
+        }
+
+        function syncInstallBanner() {
+          const banner = document.getElementById("pwa-install-banner");
+          if (!banner) return;
+          const shouldShow =
+            !state.authLoading &&
+            !pwaState.installed &&
+            !pwaState.dismissed &&
+            (Boolean(pwaState.deferredPrompt) || isMobileBrowser());
+          banner.classList.toggle("hidden", !shouldShow);
+        }
+
+        window.dismissInstallBanner = function () {
+          pwaState.dismissed = true;
+          syncInstallBanner();
+        };
+
+        function showInstallGuideToast() {
+          const ua = (navigator.userAgent || "").toLowerCase();
+          const isIOS = /iphone|ipad|ipod/.test(ua);
+          const msg = isIOS
+            ? "Tap Safari Share → Add to Home Screen to install BrikZo."
+            : "Tap Chrome 3-dots ⋮ → Install app to add BrikZo.";
+          showToast(msg, "info");
+        }
+
+        window.handleInstallAppClick = async function () {
+          if (pwaState.deferredPrompt) {
+            try {
+              const promptEvent = pwaState.deferredPrompt;
+              pwaState.deferredPrompt = null;
+              await promptEvent.prompt();
+              const choice = await promptEvent.userChoice;
+              if (choice && choice.outcome === "accepted") {
+                pwaState.installed = true;
+                syncInstallBanner();
+                updateHeaderAction();
+                showToast("BrikZo App installed!", "success");
+              } else {
+                syncInstallBanner();
+              }
+            } catch (_) {
+              showInstallGuideToast();
+            }
+            return;
+          }
+
+          // Fallback: download /BrikZo.apk if hosted on server, otherwise show 1-line install guide
+          try {
+            const res = await fetch("/BrikZo.apk", { method: "HEAD", cache: "no-store" });
+            const ct = (res.headers.get("content-type") || "").toLowerCase();
+            if (res.ok && !ct.includes("text/html")) {
+              const link = document.createElement("a");
+              link.href = "/BrikZo.apk";
+              link.setAttribute("download", "BrikZo.apk");
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+              showToast("Downloading BrikZo.apk…", "success");
+              return;
+            }
+          } catch (_) {}
+
+          showInstallGuideToast();
+        };
+
+        window.addEventListener("beforeinstallprompt", (e) => {
+          e.preventDefault();
+          pwaState.deferredPrompt = e;
+          syncInstallBanner();
+          if (!state.authLoading) updateHeaderAction();
+        });
+
+        window.addEventListener("appinstalled", () => {
+          pwaState.installed = true;
+          pwaState.deferredPrompt = null;
+          syncInstallBanner();
+          updateHeaderAction();
+        });
+
+        if (window.matchMedia) {
+          const mqStandalone = window.matchMedia("(display-mode: standalone)");
+          if (mqStandalone && mqStandalone.addEventListener) {
+            mqStandalone.addEventListener("change", (ev) => {
+              pwaState.installed = Boolean(ev.matches);
+              syncInstallBanner();
+              updateHeaderAction();
+            });
+          }
+        }
+
+        // ============================================================
+        // 12. Boot Application
         // ============================================================
         applyTheme(DEFAULT_THEME);
         bindNavButtons(document);
