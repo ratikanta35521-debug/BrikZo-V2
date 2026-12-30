@@ -381,6 +381,9 @@
     <!-- Admin Panel Overlay Container -->
     <div id="admin-root" class="fixed inset-0 z-50 hidden overflow-y-auto" style="background-color: var(--bg-primary);"></div>
 
+    <!-- Moderator Panel Overlay Container (strictly isolated from Admin Panel) -->
+    <div id="mod-root" class="fixed inset-0 z-50 hidden overflow-y-auto" style="background-color: var(--bg-primary);"></div>
+
     <!-- Toast Container -->
     <div id="toast-root" class="fixed top-16 right-4 left-4 md:left-auto md:w-80 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
@@ -537,9 +540,12 @@
           adminUsers: [],
           adminTransactions: [],
           adminReferrals: [],
+          adminModerators: [],
           adminParticipants: [],
           adminActiveTournament: null,
           adminUserSearch: "",
+          moderatorRecord: null,
+          modOpen: false,
           unsubscribers: [],
           userUnsubs: [],
           adminUnsubs: [],
@@ -662,6 +668,34 @@
             state.user.email &&
             state.user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
           );
+        }
+
+        function isActiveModerator() {
+          return Boolean(
+            state.user &&
+            !isAdmin() &&
+            state.moderatorRecord &&
+            state.moderatorRecord.role === "moderator" &&
+            state.moderatorRecord.isActive === true
+          );
+        }
+
+        function isRemovedModerator() {
+          return Boolean(
+            state.user &&
+            !isAdmin() &&
+            state.moderatorRecord &&
+            state.moderatorRecord.isActive === false
+          );
+        }
+
+        // Secondary Firebase App instance so creating/activating a moderator NEVER logs out the Super Admin
+        function getSecondaryAuth() {
+          const existing = firebase.apps.find((a) => a.name === "Secondary");
+          const secApp = existing || firebase.initializeApp(firebaseConfig, "Secondary");
+          const secAuth = secApp.auth();
+          secAuth.setPersistence(firebase.auth.Auth.Persistence.NONE).catch(() => {});
+          return secAuth;
         }
 
         function isLightColor(hex) {
@@ -1091,6 +1125,7 @@
                 state.tournamentsLoading = false;
                 if (["home", "mymatches"].includes(state.tab)) render();
                 if (state.adminOpen) renderAdmin();
+                if (state.modOpen) renderModeratorPanel();
               },
               (err) => {
                 state.tournamentsLoading = false;
@@ -1257,6 +1292,32 @@
                 () => {}
               )
           );
+
+          // Moderator status listener (live revocation if Super Admin removes moderator)
+          state.userUnsubs.push(
+            db
+              .collection("moderators")
+              .doc(uid)
+              .onSnapshot(
+                (doc) => {
+                  const prevActive = state.moderatorRecord?.isActive;
+                  state.moderatorRecord = doc.exists ? { id: doc.id, ...doc.data() } : null;
+                  if (prevActive === true && state.moderatorRecord && state.moderatorRecord.isActive === false) {
+                    if (state.modOpen) closeModeratorPanel();
+                    showToast("Moderator access has been removed.", "error");
+                  }
+                  if (state.moderatorRecord && state.moderatorRecord.isActive === false && state.modOpen) {
+                    closeModeratorPanel();
+                    showToast("Moderator access has been removed.", "error");
+                  }
+                  updateHeaderAction();
+                  if (state.tab === "profile") render();
+                },
+                () => {
+                  state.moderatorRecord = null;
+                }
+              )
+          );
         }
 
         function clearAdminListeners() {
@@ -1305,6 +1366,21 @@
                     return tb - ta;
                   });
                 if (state.adminOpen && ["overview", "referrals"].includes(state.adminTab)) renderAdmin();
+              },
+              () => {}
+            )
+          );
+          state.adminUnsubs.push(
+            db.collection("moderators").onSnapshot(
+              (snap) => {
+                state.adminModerators = snap.docs
+                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .sort((a, b) => {
+                    const ta = a.updatedAt && a.updatedAt.toDate ? a.updatedAt.toDate().getTime() : 0;
+                    const tb = b.updatedAt && b.updatedAt.toDate ? b.updatedAt.toDate().getTime() : 0;
+                    return tb - ta;
+                  });
+                if (state.adminOpen && state.adminTab === "moderators") renderAdmin();
               },
               () => {}
             )
@@ -1418,12 +1494,14 @@
               attachUserListeners(user.uid);
             } else {
               state.userProfile = null;
+              state.moderatorRecord = null;
               state.lastUserProfileSig = "";
               state.registrations = [];
               state.transactions = [];
               state.referrals = [];
               clearUserListeners();
               if (state.adminOpen) closeAdminPanel();
+              if (state.modOpen) closeModeratorPanel();
             }
             setAuthLoading(false);
             updateHeaderAction();
@@ -1457,34 +1535,38 @@
         function updateHeaderAction() {
           const container = document.getElementById("header-action");
           if (!container || state.authLoading) return;
-          const installBtn = !pwaState.installed
-            ? `<button type="button" onclick="handleInstallAppClick()" class="bz-btn-ghost h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Download BrikZo App" aria-label="Download App">
-                <i class="fa-solid fa-download text-accent"></i>
-                <span class="${isAdmin() && state.user ? "hidden lg:inline" : "hidden sm:inline"}">Download App</span>
-              </button>`
-            : "";
-          if (!state.user) {
-            container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
-              ${installBtn}
-              <button type="button" onclick="openAuthModal('login')" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">Sign In</button>
-            </div>`;
-          } else {
-            const total = getTotalBalance(state.userProfile);
-            const adminBtn = isAdmin()
-              ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                  <i class="fa-solid fa-shield-halved"></i><span>Admin Panel</span>
+            const installBtn = !pwaState.installed
+              ? `<button type="button" onclick="handleInstallAppClick()" class="bz-btn-ghost h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Download BrikZo App" aria-label="Download App">
+                  <i class="fa-solid fa-download text-accent"></i>
+                  <span class="${(isAdmin() || isActiveModerator()) && state.user ? "hidden lg:inline" : "hidden sm:inline"}">Download App</span>
                 </button>`
               : "";
-            container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
-              ${installBtn}
-              ${adminBtn}
-              <button type="button" data-nav="wallet" class="bz-btn-ghost h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                <i class="fa-solid fa-wallet text-accent"></i>
-                <span class="font-mono-num">${escapeHtml(formatCurrency(total))}</span>
-              </button>
-            </div>`;
-            bindNavButtons(container);
-          }
+            if (!state.user) {
+              container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
+                ${installBtn}
+                <button type="button" onclick="openAuthModal('login')" class="bz-btn-primary h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">Sign In</button>
+              </div>`;
+            } else {
+              const total = getTotalBalance(state.userProfile);
+              const staffBtn = isAdmin()
+                ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <i class="fa-solid fa-shield-halved"></i><span>Admin Panel</span>
+                  </button>`
+                : isActiveModerator()
+                ? `<button type="button" onclick="openModeratorPanel()" class="bz-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <i class="fa-solid fa-user-shield"></i><span>Moderator Panel</span>
+                  </button>`
+                : "";
+              container.innerHTML = `<div class="flex items-center gap-2 shrink-0">
+                ${installBtn}
+                ${staffBtn}
+                <button type="button" data-nav="wallet" class="bz-btn-ghost h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                  <i class="fa-solid fa-wallet text-accent"></i>
+                  <span class="font-mono-num">${escapeHtml(formatCurrency(total))}</span>
+                </button>
+              </div>`;
+              bindNavButtons(container);
+            }
         }
 
         function updateNavActive() {
@@ -2352,9 +2434,21 @@
                   ? `<button type="button" onclick="openAdminPanel('overview')" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0">
                       <i class="fa-solid fa-shield-halved"></i><span>Admin Panel</span>
                     </button>`
+                  : isActiveModerator()
+                  ? `<button type="button" onclick="openModeratorPanel()" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0">
+                      <i class="fa-solid fa-user-shield"></i><span>Moderator Panel</span>
+                    </button>`
                   : ""
               }
             </div>
+            ${
+              isRemovedModerator()
+                ? `<div class="bz-card rounded-2xl p-4 mb-5 border-rose-500/40 flex items-center gap-3 text-sm text-rose-400">
+                    <i class="fa-solid fa-ban shrink-0"></i>
+                    <span>Moderator access has been removed.</span>
+                  </div>`
+                : ""
+            }
 
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
               <div class="lg:col-span-2 flex flex-col gap-5">
@@ -2365,7 +2459,7 @@
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 flex-wrap">
                       <h2 class="font-display font-bold text-2xl text-ink truncate">${escapeHtml(p.name || "Player")}</h2>
-                      ${isAdmin() ? `<span class="text-xs font-semibold text-accent">Admin</span>` : ""}
+                      ${isAdmin() ? `<span class="text-xs font-semibold text-accent">Admin</span>` : isActiveModerator() ? `<span class="text-xs font-semibold text-accent">Moderator</span>` : ""}
                     </div>
                     <div class="text-xs text-muted truncate">${escapeHtml(state.user.email || "")}${p.ign ? ` · IGN: ${escapeHtml(p.ign)}` : ""}</div>
                     ${
@@ -2626,8 +2720,30 @@
               state.authSignupInProgress = false;
               showToast("Account created! Welcome to BrikZo.", "success");
             } else {
-              await auth.signInWithEmailAndPassword(email, password);
+              const cred = await auth.signInWithEmailAndPassword(email, password);
+              closeModal();
+              const signedInEmail = String(cred.user?.email || "").toLowerCase();
+              if (db && signedInEmail !== ADMIN_EMAIL.toLowerCase()) {
+                try {
+                  const modDoc = await db.collection("moderators").doc(cred.user.uid).get();
+                  if (modDoc.exists) {
+                    const modData = { id: modDoc.id, ...modDoc.data() };
+                    state.moderatorRecord = modData;
+                    if (modData.role === "moderator" && modData.isActive === true) {
+                      updateHeaderAction();
+                      openModeratorPanel();
+                      showToast("Welcome to the Moderator Panel.", "success");
+                      return;
+                    } else if (modData.isActive === false) {
+                      updateHeaderAction();
+                      showToast("Moderator access has been removed.", "error");
+                      return;
+                    }
+                  }
+                } catch (_) {}
+              }
               showToast("Signed in successfully.", "success");
+              return;
             }
             closeModal();
           } catch (err) {
@@ -3238,6 +3354,10 @@
         };
 
         window.setAdminTab = function (tab) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           state.adminTab = tab;
           state.adminActiveTournament = null;
           renderAdmin();
@@ -3245,12 +3365,13 @@
 
         function renderAdmin() {
           const root = document.getElementById("admin-root");
-          if (!root || !state.adminOpen) return;
+          if (!root || !state.adminOpen || !isAdmin()) return;
           root.className = "fixed inset-0 z-50 overflow-y-auto";
 
           const tabs = [
             { id: "overview", label: "Overview", icon: "fa-chart-pie" },
             { id: "tournaments", label: "Tournaments", icon: "fa-gamepad" },
+            { id: "moderators", label: "Moderators", icon: "fa-user-shield" },
             { id: "categories", label: "Categories", icon: "fa-layer-group" },
             { id: "banners", label: "Banners", icon: "fa-images" },
             { id: "transactions", label: "Deposits / Payouts", icon: "fa-money-bill-transfer" },
@@ -3264,6 +3385,7 @@
           let content = "";
           if (state.adminTab === "overview") content = renderAdminOverview();
           else if (state.adminTab === "tournaments") content = renderAdminTournaments();
+          else if (state.adminTab === "moderators") content = renderAdminModerators();
           else if (state.adminTab === "categories") content = renderAdminCategories();
           else if (state.adminTab === "banners") content = renderAdminBanners();
           else if (state.adminTab === "transactions") content = renderAdminTransactions();
@@ -3437,6 +3559,10 @@
         }
 
         window.openAdminParticipants = function (id) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           if (state.adminParticipantUnsub) {
             try {
               state.adminParticipantUnsub();
@@ -3463,6 +3589,10 @@
 
         window.saveTournamentResults = async function (e, tournamentId) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const btn = e.target.querySelector('button[type="submit"]');
           btn.disabled = true;
           const fd = new FormData(e.target);
@@ -3528,6 +3658,10 @@
         };
 
         window.openTournamentEditor = function (id = null) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const t = id ? state.tournaments.find((x) => x.id === id) || {} : {};
           state.pendingImages.tournamentBanner = "";
           const catOptions = getAvailableCategories();
@@ -3650,6 +3784,10 @@
 
         window.saveTournament = async function (e, id) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           const scheduleVal = String(fd.get("schedule") || "");
           const slotFormat = String(fd.get("slotFormat") || "4v4");
@@ -3694,9 +3832,467 @@
         };
 
         window.deleteTournament = async function (id) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             await db.collection("tournaments").doc(id).delete();
             showToast("Tournament deleted.", "info");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        // ============================================================
+        // 10b. Admin Moderators Management (Secondary Firebase App)
+        // ============================================================
+        function renderAdminModerators() {
+          const mods = state.adminModerators || [];
+          return `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="bz-card rounded-2xl p-5">
+                <h2 class="font-display font-bold text-2xl text-ink mb-1">Create / Activate Moderator</h2>
+                <p class="text-xs text-muted mb-4">Creates the account in Firebase Auth using a secondary app instance so you stay logged in as Super Admin.</p>
+                <form onsubmit="createOrActivateModerator(event)" class="flex flex-col gap-3 text-sm">
+                  <div>
+                    <label class="block text-xs text-muted mb-1">Moderator Email</label>
+                    <input name="email" type="email" required placeholder="brikzov2@12345.com" class="bz-input w-full h-10 px-3 rounded-lg" />
+                  </div>
+                  <div>
+                    <label class="block text-xs text-muted mb-1">Password (min 6 chars)</label>
+                    <input name="password" type="password" minlength="6" placeholder="Required for new account" class="bz-input w-full h-10 px-3 rounded-lg" />
+                  </div>
+                  <button type="submit" class="bz-btn-primary h-10 rounded-lg text-xs font-semibold mt-1 flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-user-plus"></i><span>Create / Activate Moderator</span>
+                  </button>
+                </form>
+              </div>
+
+              <div class="lg:col-span-2 bz-card rounded-2xl p-5">
+                <h2 class="font-display font-bold text-2xl text-ink mb-1">Moderators (${mods.length})</h2>
+                <p class="text-xs text-muted mb-4">Active moderators can only create Free Fire custom matches and update Room ID &amp; Password. They cannot view wallets, deposits, withdrawals, users, or settings.</p>
+                ${
+                  mods.length === 0
+                    ? `<div class="rounded-xl p-6 text-center text-xs text-muted" style="background-color: var(--bg-elevated);">No moderators created yet. Use the form to create or activate a moderator account.</div>`
+                    : `<div class="flex flex-col gap-3">
+                        ${mods
+                          .map((m) => {
+                            const active = m.isActive === true;
+                            return `<div class="rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3" style="background-color: var(--bg-elevated); border: 1px solid var(--border-color);">
+                              <div class="min-w-0">
+                                <div class="text-sm font-semibold text-ink truncate">${escapeHtml(m.email || m.id)}</div>
+                                <div class="text-xs mt-0.5 ${active ? "text-emerald-400" : "text-rose-400"} font-medium">
+                                  ${active ? "Active Moderator" : "Removed (Access Blocked)"}
+                                </div>
+                              </div>
+                              <div class="flex items-center gap-2 shrink-0">
+                                ${
+                                  active
+                                    ? `<button type="button" onclick="setModeratorActive('${escapeHtml(m.id)}', false)" class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white whitespace-nowrap">Remove Moderator</button>`
+                                    : `<button type="button" onclick="setModeratorActive('${escapeHtml(m.id)}', true)" class="bz-btn-primary h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap">Re-Activate</button>`
+                                }
+                              </div>
+                            </div>`;
+                          })
+                          .join("")}
+                      </div>`
+                }
+              </div>
+            </div>
+          `;
+        }
+
+        window.createOrActivateModerator = async function (e) {
+          e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Super Admin access required.", "error");
+            return;
+          }
+          const btn = e.target.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          const fd = new FormData(e.target);
+          const email = String(fd.get("email") || "").trim().toLowerCase();
+          const password = String(fd.get("password") || "");
+
+          if (!email) {
+            showToast("Enter a valid moderator email.", "error");
+            btn.disabled = false;
+            return;
+          }
+          if (email === ADMIN_EMAIL.toLowerCase()) {
+            showToast("Super Admin email cannot be assigned as Moderator.", "error");
+            btn.disabled = false;
+            return;
+          }
+
+          let secAuth = null;
+          try {
+            // Check if already tracked in Firestore first
+            const existingLocal = state.adminModerators.find((m) => String(m.email || "").toLowerCase() === email);
+            if (existingLocal && !password) {
+              await db.collection("moderators").doc(existingLocal.id).set(
+                {
+                  uid: existingLocal.id,
+                  email,
+                  role: "moderator",
+                  isActive: true,
+                  updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              );
+              showToast("Moderator re-activated!", "success");
+              e.target.reset();
+              return;
+            }
+
+            if (password.length < 6) {
+              showToast("Enter a password with at least 6 characters.", "error");
+              return;
+            }
+
+            secAuth = getSecondaryAuth();
+            await secAuth.setPersistence(firebase.auth.Auth.Persistence.NONE).catch(() => {});
+            let modUid = "";
+            let alreadyExisted = false;
+
+            try {
+              const cred = await secAuth.createUserWithEmailAndPassword(email, password);
+              modUid = cred.user.uid;
+            } catch (authErr) {
+              if (authErr && authErr.code === "auth/email-already-in-use") {
+                alreadyExisted = true;
+                // Reuse existing Firestore moderator doc if present
+                const q = await db.collection("moderators").where("email", "==", email).limit(1).get();
+                if (!q.empty) {
+                  modUid = q.docs[0].id;
+                } else {
+                  // Verify credentials on secondary app instance to grab UID cleanly
+                  const cred = await secAuth.signInWithEmailAndPassword(email, password);
+                  modUid = cred.user.uid;
+                }
+              } else {
+                throw authErr;
+              }
+            }
+
+            await db.collection("moderators").doc(modUid).set(
+              {
+                uid: modUid,
+                email,
+                role: "moderator",
+                isActive: true,
+                createdBy: state.user.email,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                ...(alreadyExisted ? {} : { createdAt: firebase.firestore.FieldValue.serverTimestamp() }),
+              },
+              { merge: true }
+            );
+
+            showToast(alreadyExisted ? "Existing account activated as Moderator!" : "Moderator account created & activated!", "success");
+            e.target.reset();
+          } catch (err) {
+            if (err && (err.code === "auth/wrong-password" || err.code === "auth/invalid-credential")) {
+              showToast("This email already exists in Firebase Auth. Enter its current password to activate it as Moderator.", "error");
+            } else {
+              showToast(friendlyError(err), "error");
+            }
+          } finally {
+            if (secAuth) {
+              await secAuth.signOut().catch(() => {});
+            }
+            btn.disabled = false;
+          }
+        };
+
+        window.setModeratorActive = async function (uid, isActive) {
+          if (!isAdmin()) {
+            showToast("Super Admin access required.", "error");
+            return;
+          }
+          try {
+            await db.collection("moderators").doc(uid).set(
+              {
+                isActive: Boolean(isActive),
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+            showToast(isActive ? "Moderator activated." : "Moderator access has been removed.", isActive ? "success" : "info");
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        // ============================================================
+        // 10c. Moderator Panel (Strictly Safe: Match Creation + Room ID/Pass)
+        // ============================================================
+        window.openModeratorPanel = function () {
+          if (isRemovedModerator()) {
+            showToast("Moderator access has been removed.", "error");
+            return;
+          }
+          if (!isActiveModerator()) {
+            showToast("Active Moderator access required.", "error");
+            return;
+          }
+          state.modOpen = true;
+          document.body.style.overflow = "hidden";
+          renderModeratorPanel();
+        };
+
+        window.closeModeratorPanel = function () {
+          state.modOpen = false;
+          document.body.style.overflow = "";
+          const root = document.getElementById("mod-root");
+          if (root) {
+            root.className = "fixed inset-0 z-50 hidden";
+            root.innerHTML = "";
+          }
+        };
+
+        function renderModeratorPanel() {
+          const root = document.getElementById("mod-root");
+          if (!root || !state.modOpen) return;
+          if (!isActiveModerator()) {
+            closeModeratorPanel();
+            if (isRemovedModerator()) showToast("Moderator access has been removed.", "error");
+            return;
+          }
+          root.className = "fixed inset-0 z-50 overflow-y-auto";
+
+          const ffMatches = state.tournaments.filter((t) => String(t.game || "Free Fire") === "Free Fire");
+
+          root.innerHTML = `
+            <div class="bz-header sticky top-0 z-10 h-14">
+              <div class="max-w-5xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-4">
+                <div class="flex items-center gap-2.5">
+                  <img src="logo.png" alt="BrikZo" decoding="async" class="h-8 w-auto rounded bg-white p-0.5" />
+                  <span class="font-display font-bold text-xl text-ink">Moderator Panel</span>
+                </div>
+                <button type="button" onclick="closeModeratorPanel()" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2">
+                  <i class="fa-solid fa-xmark"></i><span>Exit</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="max-w-5xl mx-auto px-4 md:px-6 py-5">
+              <div class="bz-card rounded-2xl p-4 mb-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 class="font-display font-bold text-2xl text-ink">Free Fire Custom Rooms</h2>
+                  <p class="text-xs text-muted mt-0.5">Create Free Fire matches and update Room ID &amp; Password only.</p>
+                </div>
+                <button type="button" onclick="openModTournamentEditor()" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap">
+                  <i class="fa-solid fa-plus"></i><span>Create Free Fire Match</span>
+                </button>
+              </div>
+
+              ${
+                ffMatches.length === 0
+                  ? `<div class="bz-card rounded-2xl p-10 text-center text-sm text-muted">No Free Fire custom matches yet. Click "Create Free Fire Match" to publish one.</div>`
+                  : `<div class="flex flex-col gap-3">
+                      ${ffMatches
+                        .map(
+                          (t) => `<div class="bz-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div class="min-w-0">
+                              <div class="text-xs text-accent font-medium">${escapeHtml(t.modeCategory || "Clash Squad")} · ${escapeHtml(t.slotFormat || t.mode || "4v4")} · ${escapeHtml(t.status || "upcoming")}</div>
+                              <div class="font-display font-bold text-xl text-ink truncate">${escapeHtml(t.title)}</div>
+                              <div class="text-xs text-muted mt-0.5 tabular-nums">${escapeHtml(formatDate(t.schedule))} · Entry ${escapeHtml(formatCurrency(t.entryFee))} · Prize ${escapeHtml(formatCurrency(t.prizePool))} · ${Number(t.joinedSlots || 0)}/${Number(t.totalSlots || 8)} slots</div>
+                              <div class="text-xs text-muted mt-1 font-mono-num">Room ID: <span class="text-ink">${escapeHtml(t.roomId || "Not set")}</span> · Pass: <span class="text-ink">${escapeHtml(t.roomPassword || "Not set")}</span></div>
+                            </div>
+                            <button type="button" onclick="openModRoomEditor('${escapeHtml(t.id)}')" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 whitespace-nowrap">
+                              Update Room ID &amp; Pass
+                            </button>
+                          </div>`
+                        )
+                        .join("")}
+                    </div>`
+              }
+            </div>
+          `;
+        }
+
+        window.openModTournamentEditor = function () {
+          if (!isActiveModerator()) {
+            showToast(isRemovedModerator() ? "Moderator access has been removed." : "Moderator access required.", "error");
+            return;
+          }
+          state.pendingImages.modBanner = "";
+          const catOptions = getAvailableCategories();
+          openModal(
+            `
+            <div class="p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="font-display font-bold text-2xl text-ink">Create Free Fire Match</h2>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-ink" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <form onsubmit="saveModTournament(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs text-muted mb-1">Match Title</label>
+                  <input name="title" required placeholder="e.g. Free Fire CS 4v4 Custom #1" class="bz-input w-full h-10 px-3 rounded-lg" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Mode / Category</label>
+                  <select name="modeCategory" class="bz-input w-full h-10 px-3 rounded-lg">
+                    ${catOptions.map((g) => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Slot Format</label>
+                  <select name="slotFormat" onchange="onSlotFormatChange(this.value)" class="bz-input w-full h-10 px-3 rounded-lg">
+                    ${SLOT_FORMATS.map((fmt) => `<option value="${fmt}" ${fmt === "4v4" ? "selected" : ""}>${fmt}</option>`).join("")}
+                    <option value="Solo">Solo</option>
+                    <option value="Duo">Duo</option>
+                    <option value="Squad">Squad</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Total Slots</label>
+                  <input id="editor-total-slots" name="totalSlots" type="number" min="2" value="8" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Map</label>
+                  <input name="map" value="Bermuda" class="bz-input w-full h-10 px-3 rounded-lg" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Entry Fee (₹)</label>
+                  <input name="entryFee" type="number" min="0" value="0" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Prize Pool (₹)</label>
+                  <input name="prizePool" type="number" min="0" value="0" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Per Kill (₹)</label>
+                  <input name="perKill" type="number" min="0" value="0" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Schedule Date &amp; Time</label>
+                  <input name="schedule" type="datetime-local" class="bz-input w-full h-10 px-3 rounded-lg" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs text-muted mb-1">Banner / Photo (URL or compressed upload)</label>
+                  <input id="mod-banner-url" name="bannerUrl" placeholder="https://... or upload below" class="bz-input w-full h-10 px-3 rounded-lg mb-2" />
+                  <input type="file" accept="image/*" onchange="handleImageUpload(this, 'modBanner', 'mod-banner-preview', 800, 'mod-banner-url')" class="bz-input w-full p-2 rounded-lg text-xs" />
+                  <div id="mod-banner-preview"></div>
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Room ID (optional)</label>
+                  <input name="roomId" placeholder="Update anytime" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Room Password (optional)</label>
+                  <input name="roomPassword" placeholder="Update anytime" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div class="sm:col-span-2 flex justify-end gap-2 mt-2">
+                  <button type="button" onclick="closeModal()" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold">Cancel</button>
+                  <button type="submit" class="bz-btn-primary h-10 px-5 rounded-lg text-xs font-semibold">Publish Match</button>
+                </div>
+              </form>
+            </div>
+            `,
+            "max-w-xl"
+          );
+        };
+
+        window.saveModTournament = async function (e) {
+          e.preventDefault();
+          if (!isActiveModerator()) {
+            showToast(isRemovedModerator() ? "Moderator access has been removed." : "Moderator access required.", "error");
+            return;
+          }
+          const fd = new FormData(e.target);
+          const scheduleVal = String(fd.get("schedule") || "");
+          const slotFormat = String(fd.get("slotFormat") || "4v4");
+          const payload = {
+            title: String(fd.get("title") || "").trim(),
+            game: "Free Fire",
+            modeCategory: String(fd.get("modeCategory") || "Clash Squad"),
+            slotFormat,
+            mode: slotFormat,
+            map: String(fd.get("map") || "Bermuda").trim(),
+            status: "upcoming",
+            schedule: scheduleVal ? new Date(scheduleVal).toISOString() : "",
+            entryFee: Math.max(0, Number(fd.get("entryFee") || 0)),
+            prizePool: Math.max(0, Number(fd.get("prizePool") || 0)),
+            perKill: Math.max(0, Number(fd.get("perKill") || 0)),
+            totalSlots: Math.max(2, Number(fd.get("totalSlots") || 8)),
+            bannerUrl: state.pendingImages.modBanner || String(fd.get("bannerUrl") || "").trim(),
+            roomId: String(fd.get("roomId") || "").trim(),
+            roomPassword: String(fd.get("roomPassword") || "").trim(),
+            joinedSlots: 0,
+            createdBy: state.user.uid,
+            createdByRole: "moderator",
+            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          };
+          state.pendingImages.modBanner = "";
+          try {
+            await db.collection("tournaments").add(payload);
+            showToast("Free Fire match published!", "success");
+            closeModal();
+          } catch (err) {
+            showToast(friendlyError(err), "error");
+          }
+        };
+
+        window.openModRoomEditor = function (id) {
+          if (!isActiveModerator()) {
+            showToast(isRemovedModerator() ? "Moderator access has been removed." : "Moderator access required.", "error");
+            return;
+          }
+          const t = state.tournaments.find((x) => x.id === id);
+          if (!t) return;
+          openModal(`
+            <div class="p-6">
+              <div class="flex items-center justify-between mb-4">
+                <div class="min-w-0">
+                  <h2 class="font-display font-bold text-2xl text-ink">Update Room Details</h2>
+                  <p class="text-xs text-muted truncate">${escapeHtml(t.title)}</p>
+                </div>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-ink" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              <form onsubmit="saveModRoomDetails(event, '${escapeHtml(t.id)}')" class="flex flex-col gap-3 text-sm">
+                <div>
+                  <label class="block text-xs text-muted mb-1">Room ID</label>
+                  <input name="roomId" value="${escapeHtml(t.roomId || "")}" placeholder="Enter Room ID" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Room Password</label>
+                  <input name="roomPassword" value="${escapeHtml(t.roomPassword || "")}" placeholder="Enter Room Password" class="bz-input w-full h-10 px-3 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label class="block text-xs text-muted mb-1">Match Status</label>
+                  <select name="status" class="bz-input w-full h-10 px-3 rounded-lg">
+                    <option value="upcoming" ${!t.status || t.status === "upcoming" ? "selected" : ""}>Upcoming</option>
+                    <option value="live" ${t.status === "live" ? "selected" : ""}>Live</option>
+                  </select>
+                </div>
+                <div class="flex justify-end gap-2 mt-2">
+                  <button type="button" onclick="closeModal()" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold">Cancel</button>
+                  <button type="submit" class="bz-btn-primary h-10 px-5 rounded-lg text-xs font-semibold">Save Room Details</button>
+                </div>
+              </form>
+            </div>
+          `);
+        };
+
+        window.saveModRoomDetails = async function (e, id) {
+          e.preventDefault();
+          if (!isActiveModerator()) {
+            showToast(isRemovedModerator() ? "Moderator access has been removed." : "Moderator access required.", "error");
+            return;
+          }
+          const fd = new FormData(e.target);
+          try {
+            await db.collection("tournaments").doc(id).update({
+              roomId: String(fd.get("roomId") || "").trim(),
+              roomPassword: String(fd.get("roomPassword") || "").trim(),
+              status: String(fd.get("status") || "upcoming") === "live" ? "live" : "upcoming",
+              updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+            });
+            showToast("Room ID & Password updated!", "success");
+            closeModal();
           } catch (err) {
             showToast(friendlyError(err), "error");
           }
@@ -3804,6 +4400,10 @@
 
         window.saveCategory = async function (e, id = "") {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           const prev = id ? state.categories.find((x) => x.id === id) || {} : {};
           const typedUrl = String(fd.get("imageUrl") || "").trim();
@@ -3833,6 +4433,10 @@
         };
 
         window.deleteCategory = async function (id) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             await db.collection("categories").doc(id).delete();
             showToast("Category deleted.", "info");
@@ -3899,6 +4503,10 @@
 
         window.saveBanner = async function (e) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           const imageBase64 = state.pendingImages.homeBanner || "";
           const imageUrl = String(fd.get("imageUrl") || "").trim();
@@ -3925,6 +4533,10 @@
         };
 
         window.deleteBanner = async function (id) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             await db.collection("banners").doc(id).delete();
             showToast("Banner removed.", "info");
@@ -3964,6 +4576,10 @@
         }
 
         window.approveReferralBonus = async function (refId) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             const refDoc = db.collection("referrals").doc(refId);
             await db.runTransaction(async (txn) => {
@@ -4045,6 +4661,10 @@
         };
 
         window.processTransaction = async function (txId, decision) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             const txRef = db.collection("transactions").doc(txId);
             await db.runTransaction(async (txn) => {
@@ -4188,6 +4808,10 @@
         };
 
         window.toggleUserBan = async function (uid, banned) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             await db.collection("users").doc(uid).update({ banned });
             showToast(banned ? "User banned." : "User unbanned.", "info");
@@ -4251,6 +4875,10 @@
 
         window.savePromo = async function (e) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           try {
             await db.collection("promotions").add({
@@ -4273,6 +4901,10 @@
         };
 
         window.deletePromo = async function (id) {
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           try {
             await db.collection("promotions").doc(id).delete();
             showToast("Promotion removed.", "info");
@@ -4370,6 +5002,10 @@
 
         window.saveThemeForm = async function (e) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           const payload = {
             bgPrimary: String(fd.get("bgPrimary") || DEFAULT_THEME.bgPrimary),
@@ -4472,6 +5108,10 @@
 
         window.saveAppSettings = async function (e) {
           e.preventDefault();
+          if (!isAdmin()) {
+            showToast("Admin access required.", "error");
+            return;
+          }
           const fd = new FormData(e.target);
           const payload = {
             announcement: String(fd.get("announcement") || "").trim(),
@@ -4509,6 +5149,16 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && request.auth.token.email.lower() == 'ratikanta756131@gmail.com';
     }
+    function isActiveModerator() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/moderators/$(request.auth.uid))
+        && get(/databases/$(database)/documents/moderators/$(request.auth.uid)).data.role == 'moderator'
+        && get(/databases/$(database)/documents/moderators/$(request.auth.uid)).data.isActive == true;
+    }
+    match /moderators/{uid} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow write: if isAdmin();
+    }
     match /settings/{docId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -4527,8 +5177,11 @@ service cloud.firestore {
     }
     match /tournaments/{tid} {
       allow read: if true;
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (isSignedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['joinedSlots']));
+      allow create: if isAdmin() || (isActiveModerator() && request.resource.data.game == 'Free Fire');
+      allow delete: if isAdmin();
+      allow update: if isAdmin()
+        || (isActiveModerator() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['roomId', 'roomPassword', 'status', 'updatedAt']))
+        || (isSignedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['joinedSlots']));
       match /participants/{uid} {
         allow read: if isSignedIn();
         allow create: if isSignedIn() && request.auth.uid == uid;
