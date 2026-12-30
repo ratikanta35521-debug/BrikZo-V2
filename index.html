@@ -1709,15 +1709,6 @@
         }
 
         function renderHomeView() {
-          const activeCount = state.tournaments.filter((t) => t.status === "upcoming" || t.status === "live").length;
-          const totalPrize = state.tournaments
-            .filter((t) => t.status !== "completed")
-            .reduce((acc, t) => acc + Number(t.prizePool || 0), 0);
-          const myActiveCount = state.registrations.filter((r) => {
-            const match = state.tournaments.find((t) => t.id === r.tournamentId);
-            return !match || match.status !== "completed";
-          }).length;
-
           const categoryObjects = getCategoryObjects();
           const filtered = state.tournaments.filter((t) => {
             const catMatch =
@@ -1825,42 +1816,6 @@
           }
 
           return `
-            <section class="bz-main-hero bz-card rounded-2xl p-5 md:p-7 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-              <div class="max-w-xl">
-                <div class="text-xs font-medium text-accent mb-1">Daily Custom Rooms · Free Fire &amp; BGMI</div>
-                <h1 class="font-display font-extrabold text-3xl md:text-5xl leading-[1.02] tracking-tight text-ink" style="text-wrap: balance;">
-                  Drop In. Outplay Your Lobby. Claim the Pool.
-                </h1>
-                <p class="text-sm text-muted mt-2.5 max-w-md">
-                  Join verified Solo, Duo, and Squad tournaments with transparent slot tracking, instant room details, and fast payouts.
-                </p>
-                <div class="mt-4 flex flex-wrap items-center gap-2.5">
-                  <button type="button" onclick="switchTab('mymatches')" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold flex items-center gap-2 whitespace-nowrap">
-                    <i class="fa-solid fa-gamepad"></i>
-                    <span>My Matches${myActiveCount > 0 ? ` (${myActiveCount})` : ""}</span>
-                  </button>
-                  <button type="button" onclick="switchTab('wallet')" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold whitespace-nowrap">
-                    Open Wallet
-                  </button>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-3 md:grid-cols-1 gap-4 md:gap-3 md:min-w-[190px] border-t md:border-t-0 md:border-l border-line pt-4 md:pt-0 md:pl-6">
-                <div>
-                  <div class="text-[11px] text-muted">Active Rooms</div>
-                  <div class="font-mono-num font-bold text-xl md:text-2xl text-ink">${activeCount}</div>
-                </div>
-                <div>
-                  <div class="text-[11px] text-muted">Open Prize Pools</div>
-                  <div class="font-mono-num font-bold text-xl md:text-2xl text-accent">${escapeHtml(formatCurrency(totalPrize))}</div>
-                </div>
-                <div>
-                  <div class="text-[11px] text-muted">Joined by You</div>
-                  <div class="font-mono-num font-bold text-xl md:text-2xl text-ink">${myActiveCount}</div>
-                </div>
-              </div>
-            </section>
-
             ${
               activeBanners.length > 0
                 ? `<section class="mb-6 flex gap-3 overflow-x-auto no-scrollbar pb-1">
