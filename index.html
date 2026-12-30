@@ -387,6 +387,11 @@
     <!-- Toast Container -->
     <div id="toast-root" class="fixed top-16 right-4 left-4 md:left-auto md:w-80 z-[70] flex flex-col gap-2 pointer-events-none"></div>
 
+    <!-- Bottom Exit Toast (Double-tap Back to Exit) -->
+    <div id="exit-toast" class="hidden fixed left-1/2 -translate-x-1/2 bottom-20 md:bottom-6 z-[75] pointer-events-none px-4 py-2 rounded-full text-xs font-medium text-white border border-white/15 shadow-md whitespace-nowrap" style="background-color: rgba(17, 19, 28, 0.96);" role="status" aria-live="polite">
+      Press back again to exit BrikZo
+    </div>
+
     <script>
       (function () {
         "use strict";
@@ -521,6 +526,7 @@
           userProfile: null,
           authLoading: true,
           authModalOpen: false,
+          modalOpen: false,
           authSignupInProgress: false,
           lastUserProfileSig: "",
           tournaments: [],
@@ -1608,16 +1614,196 @@
           });
         }
 
-        window.switchTab = function (tab) {
+        // Browser History & Mobile Back Button Management
+        const navState = {
+          initialized: false,
+          lastBackAt: 0,
+          exitToastTimer: null,
+          exitConfirmed: false,
+        };
+
+        function getHistoryDepth() {
+          const st = window.history.state;
+          return st && st.bz && typeof st.depth === "number" ? st.depth : 0;
+        }
+
+        function getCurrentHistoryDescriptor() {
+          if (state.modalOpen) {
+            return {
+              kind: "modal",
+              tab: state.tab,
+              adminOpen: Boolean(state.adminOpen),
+              modOpen: Boolean(state.modOpen),
+              resultsMatchId: state.resultsMatchId || null,
+            };
+          }
+          if (state.adminOpen) {
+            if (state.resultsMatchId) {
+              return { kind: "admin-results-match", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: state.resultsMatchId };
+            }
+            return { kind: "admin", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: null };
+          }
+          if (state.modOpen) {
+            return { kind: "mod", tab: state.tab, adminOpen: false, modOpen: true, resultsMatchId: null };
+          }
+          return { kind: "app", tab: state.tab, adminOpen: false, modOpen: false, resultsMatchId: null };
+        }
+
+        function pushNavState(descriptor) {
+          if (!navState.initialized || !window.history || !window.history.pushState) return;
+          try {
+            const nextDepth = getHistoryDepth() + 1;
+            const payload = { bz: true, depth: nextDepth, ...(descriptor || getCurrentHistoryDescriptor()) };
+            window.history.pushState(payload, "", window.location.href);
+          } catch (_) {}
+        }
+
+        function replaceNavState(descriptor) {
+          if (!navState.initialized || !window.history || !window.history.replaceState) return;
+          try {
+            const curDepth = getHistoryDepth();
+            const payload = { bz: true, depth: curDepth, ...(descriptor || getCurrentHistoryDescriptor()) };
+            window.history.replaceState(payload, "", window.location.href);
+          } catch (_) {}
+        }
+
+        function hideExitToast() {
+          const el = document.getElementById("exit-toast");
+          if (el) el.classList.add("hidden");
+          if (navState.exitToastTimer) {
+            clearTimeout(navState.exitToastTimer);
+            navState.exitToastTimer = null;
+          }
+        }
+
+        function showExitToast() {
+          const el = document.getElementById("exit-toast");
+          if (!el) return;
+          el.classList.remove("hidden");
+          if (navState.exitToastTimer) clearTimeout(navState.exitToastTimer);
+          navState.exitToastTimer = setTimeout(() => {
+            el.classList.add("hidden");
+            navState.exitToastTimer = null;
+          }, 2000);
+        }
+
+        function initHistoryNavigation() {
+          if (navState.initialized || !window.history || !window.history.pushState) return;
+          navState.initialized = true;
+          try {
+            window.history.replaceState({ bz: true, kind: "exit-guard", tab: "home", depth: 0 }, "", window.location.href);
+            window.history.pushState({ bz: true, kind: "app", tab: state.tab || "home", adminOpen: false, modOpen: false, resultsMatchId: null, depth: 1 }, "", window.location.href);
+          } catch (_) {}
+        }
+
+        function handlePopState(e) {
+          if (navState.exitConfirmed) return;
+          const popped = e && e.state && e.state.bz ? e.state : null;
+
+          // 1. If a modal/popup is open, close it and stay on the current page.
+          const modalRoot = document.getElementById("modal-root");
+          const isDomModalOpen = Boolean(modalRoot && !modalRoot.classList.contains("hidden"));
+          if (state.modalOpen || isDomModalOpen) {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            closeModal({ fromPopstate: true });
+            return;
+          }
+
+          // 2. If inside Admin Panel -> Results match detail, go back to Results match list.
+          if (state.adminOpen && state.resultsMatchId) {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            closeResultsMatch({ fromPopstate: true });
+            return;
+          }
+
+          // 3. If Admin Panel overlay is open, close it and stay on the current app tab.
+          if (state.adminOpen) {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            closeAdminPanel({ fromPopstate: true });
+            return;
+          }
+
+          // 4. If Moderator Panel overlay is open, close it and stay on the current app tab.
+          if (state.modOpen) {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            closeModeratorPanel({ fromPopstate: true });
+            return;
+          }
+
+          // 5. If on any tab other than Home, navigate back to the Home tab instead of exiting.
+          if (state.tab !== "home") {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            state.tab = "home";
+            updateNavActive();
+            render();
+            window.scrollTo(0, 0);
+            // Ensure current history entry reflects Home (avoiding silent duplicate back presses).
+            if (popped && popped.kind === "exit-guard") {
+              pushNavState({ kind: "app", tab: "home", adminOpen: false, modOpen: false, resultsMatchId: null });
+            } else {
+              replaceNavState({ kind: "app", tab: "home", adminOpen: false, modOpen: false, resultsMatchId: null });
+            }
+            return;
+          }
+
+          // 6. Already on Home with no modals/overlays open: double-tap Back within 2s to exit.
+          const now = Date.now();
+          if (navState.lastBackAt && now - navState.lastBackAt < 2000) {
+            hideExitToast();
+            navState.lastBackAt = 0;
+            navState.exitConfirmed = true;
+            const depth = popped && typeof popped.depth === "number" ? popped.depth : 0;
+            if (depth > 0) {
+              window.history.go(-(depth + 1));
+            } else {
+              window.history.back();
+            }
+            // Reset flag in case browser/webview stays open (e.g. desktop tab with no prior page).
+            setTimeout(() => {
+              navState.exitConfirmed = false;
+            }, 600);
+            return;
+          }
+
+          navState.lastBackAt = now;
+          showExitToast();
+          try {
+            const baseDepth = popped && typeof popped.depth === "number" ? popped.depth : 0;
+            window.history.pushState(
+              { bz: true, kind: "app", tab: "home", adminOpen: false, modOpen: false, resultsMatchId: null, depth: baseDepth + 1 },
+              "",
+              window.location.href
+            );
+          } catch (_) {}
+        }
+
+        window.addEventListener("popstate", handlePopState);
+
+        window.switchTab = function (tab, opts = {}) {
           if (state.authLoading) return;
           if (tab === "mymatches" && !state.user) {
             openAuthModal("login");
             return;
           }
+          const changed = state.tab !== tab;
           state.tab = tab;
+          hideExitToast();
+          navState.lastBackAt = 0;
           updateNavActive();
           render();
           window.scrollTo(0, 0);
+          if (!opts.fromPopstate) {
+            if (opts.replaceHistory) {
+              replaceNavState({ kind: "app", tab: state.tab, adminOpen: false, modOpen: false, resultsMatchId: null });
+            } else if (changed && !state.adminOpen && !state.modOpen) {
+              pushNavState({ kind: "app", tab: state.tab, adminOpen: false, modOpen: false, resultsMatchId: null });
+            }
+          }
         };
 
         // ============================================================
@@ -2572,6 +2758,7 @@
             showToast("Signed out.", "info");
             state.tab = "home";
             render();
+            replaceNavState({ kind: "app", tab: "home", adminOpen: false, modOpen: false, resultsMatchId: null });
           } catch (err) {
             showToast(friendlyError(err), "error");
           }
@@ -2582,6 +2769,19 @@
         // ============================================================
         function openModal(html, maxWidth = "max-w-md") {
           const root = document.getElementById("modal-root");
+          const wasOpen = state.modalOpen || (root && !root.classList.contains("hidden"));
+          state.modalOpen = true;
+          hideExitToast();
+          navState.lastBackAt = 0;
+          if (!wasOpen) {
+            pushNavState({
+              kind: "modal",
+              tab: state.tab,
+              adminOpen: Boolean(state.adminOpen),
+              modOpen: Boolean(state.modOpen),
+              resultsMatchId: state.resultsMatchId || null,
+            });
+          }
           root.className = "fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bz-modal-backdrop";
           root.innerHTML = `<div class="bz-sheet w-full ${maxWidth} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl">${html}</div>`;
           root.onclick = (e) => {
@@ -2589,7 +2789,9 @@
           };
         }
 
-        window.closeModal = function () {
+        window.closeModal = function (opts = {}) {
+          const wasOpen = state.modalOpen;
+          state.modalOpen = false;
           state.authModalOpen = false;
           if (state.modalResultsUnsub) {
             try {
@@ -2598,8 +2800,13 @@
             state.modalResultsUnsub = null;
           }
           const root = document.getElementById("modal-root");
-          root.className = "fixed inset-0 z-50 hidden";
-          root.innerHTML = "";
+          if (root) {
+            root.className = "fixed inset-0 z-50 hidden";
+            root.innerHTML = "";
+          }
+          if (wasOpen && !opts.fromPopstate && window.history.state && window.history.state.kind === "modal") {
+            replaceNavState(getCurrentHistoryDescriptor());
+          }
         };
 
         window.openAuthModal = function (mode = "login") {
@@ -3309,21 +3516,32 @@
             showToast("Admin access required.", "error");
             return;
           }
+          const wasOpen = state.adminOpen;
           state.adminOpen = true;
           state.adminTab = tab;
+          hideExitToast();
+          navState.lastBackAt = 0;
+          if (!wasOpen) {
+            pushNavState({ kind: "admin", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: null });
+          }
           document.body.style.overflow = "hidden";
           attachAdminListeners();
           renderAdmin();
         };
 
-        window.closeAdminPanel = function () {
+        window.closeAdminPanel = function (opts = {}) {
+          const wasOpen = state.adminOpen;
           state.adminOpen = false;
           state.adminActiveTournament = null;
+          state.resultsMatchId = null;
           clearAdminListeners();
           document.body.style.overflow = "";
           const root = document.getElementById("admin-root");
           root.className = "fixed inset-0 z-50 hidden";
           root.innerHTML = "";
+          if (wasOpen && !opts.fromPopstate && window.history.state && (window.history.state.kind === "admin" || window.history.state.kind === "admin-results-match")) {
+            replaceNavState({ kind: "app", tab: state.tab, adminOpen: false, modOpen: false, resultsMatchId: null });
+          }
         };
 
         window.setAdminTab = function (tab) {
@@ -3340,6 +3558,9 @@
                 state.resultsParticipantUnsub();
               } catch (_) {}
               state.resultsParticipantUnsub = null;
+            }
+            if (window.history.state && window.history.state.kind === "admin-results-match") {
+              replaceNavState({ kind: "admin", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: null });
             }
           }
           renderAdmin();
@@ -4014,7 +4235,13 @@
             } catch (_) {}
             state.resultsParticipantUnsub = null;
           }
+          const wasOpen = Boolean(state.resultsMatchId);
           state.resultsMatchId = matchId;
+          if (!wasOpen) {
+            pushNavState({ kind: "admin-results-match", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: matchId });
+          } else {
+            replaceNavState({ kind: "admin-results-match", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: matchId });
+          }
           state.resultsParticipants = [];
           state.resultsSelectedUids = {};
           state.resultsKillsMap = {};
@@ -4041,13 +4268,17 @@
             );
         };
 
-        window.closeResultsMatch = function () {
+        window.closeResultsMatch = function (opts = {}) {
+          const wasOpen = Boolean(state.resultsMatchId);
           state.resultsMatchId = null;
           if (state.resultsParticipantUnsub) {
             try {
               state.resultsParticipantUnsub();
             } catch (_) {}
             state.resultsParticipantUnsub = null;
+          }
+          if (wasOpen && !opts.fromPopstate && window.history.state && window.history.state.kind === "admin-results-match") {
+            replaceNavState({ kind: "admin", tab: state.tab, adminOpen: true, modOpen: false, resultsMatchId: null });
           }
           renderAdmin();
         };
@@ -4494,18 +4725,28 @@
             showToast("Active Moderator access required.", "error");
             return;
           }
+          const wasOpen = state.modOpen;
           state.modOpen = true;
+          hideExitToast();
+          navState.lastBackAt = 0;
+          if (!wasOpen) {
+            pushNavState({ kind: "mod", tab: state.tab, adminOpen: false, modOpen: true, resultsMatchId: null });
+          }
           document.body.style.overflow = "hidden";
           renderModeratorPanel();
         };
 
-        window.closeModeratorPanel = function () {
+        window.closeModeratorPanel = function (opts = {}) {
+          const wasOpen = state.modOpen;
           state.modOpen = false;
           document.body.style.overflow = "";
           const root = document.getElementById("mod-root");
           if (root) {
             root.className = "fixed inset-0 z-50 hidden";
             root.innerHTML = "";
+          }
+          if (wasOpen && !opts.fromPopstate && window.history.state && window.history.state.kind === "mod") {
+            replaceNavState({ kind: "app", tab: state.tab, adminOpen: false, modOpen: false, resultsMatchId: null });
           }
         };
 
@@ -5676,6 +5917,9 @@ service cloud.firestore {
         window.addEventListener("pagehide", clearAllListeners);
         window.addEventListener("beforeunload", clearAllListeners);
         window.addEventListener("pageshow", (e) => {
+          navState.exitConfirmed = false;
+          navState.lastBackAt = 0;
+          hideExitToast();
           if (e.persisted) {
             attachPublicListeners();
             if (state.user) attachUserListeners(state.user.uid);
@@ -5785,6 +6029,7 @@ service cloud.firestore {
         // 12. Boot Application
         // ============================================================
         applyTheme(DEFAULT_THEME);
+        initHistoryNavigation();
         bindNavButtons(document);
         attachPublicListeners();
         if (!auth) {
