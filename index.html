@@ -2734,8 +2734,6 @@
           const showRoom = (joined || isAdmin()) && t.roomId;
           const slotLabel = t.slotFormat || t.mode || "4v4";
           const modeLabel = t.modeCategory || t.game || "Clash Squad";
-          const isSquad = slotLabel === "Squad" || slotLabel === "3v3" || slotLabel === "4v4";
-          const isDuo = slotLabel === "Duo" || slotLabel === "2v2";
 
           openModal(
             `
@@ -2833,14 +2831,10 @@
                             <input name="gameUid" required value="${escapeHtml(defaultUid)}" placeholder="Numeric UID" class="bz-input w-full h-11 px-3 rounded-lg text-sm font-mono-num" />
                           </div>
                         </div>
-                        ${
-                          isDuo || isSquad
-                            ? `<div>
-                                <label class="block text-xs font-medium text-muted mb-1">Teammate IGNs (optional)</label>
-                                <input name="teammates" placeholder="${isSquad ? "Player 2, Player 3, Player 4" : "Player 2 IGN"}" class="bz-input w-full h-11 px-3 rounded-lg text-sm" />
-                              </div>`
-                            : ""
-                        }
+                        <p class="text-xs text-muted flex items-center gap-1.5 rounded-lg px-3 py-2" style="background-color: var(--bg-elevated); border: 1px solid var(--border-color);">
+                          <i class="fa-solid fa-user text-accent shrink-0"></i>
+                          <span>Each player must register and pay individually (1 slot = 1 player).</span>
+                        </p>
                         <div class="flex items-center justify-between text-xs text-muted pt-1">
                           <span>Wallet Balance: <strong class="font-mono-num text-ink">${escapeHtml(formatCurrency(getTotalBalance(state.userProfile)))}</strong></span>
                           ${getTotalBalance(state.userProfile) < entryFee ? `<button type="button" onclick="closeModal(); switchTab('wallet'); openDepositModal();" class="text-accent font-semibold hover:underline">Add Cash</button>` : ""}
@@ -2930,21 +2924,27 @@
           const fd = new FormData(e.target);
           const ign = String(fd.get("ign") || "").trim();
           const gameUid = String(fd.get("gameUid") || "").trim();
-          const teammates = String(fd.get("teammates") || "").trim();
+          if (!ign || !gameUid) {
+            showToast("Please enter your In-Game Name (IGN) and UID.", "error");
+            btn.disabled = false;
+            return;
+          }
 
           try {
             const tRef = db.collection("tournaments").doc(tournamentId);
             const uRef = db.collection("users").doc(state.user.uid);
             const pRef = tRef.collection("participants").doc(state.user.uid);
+            const regRef = db.collection("registrations").doc(`${tournamentId}_${state.user.uid}`);
 
             await db.runTransaction(async (tx) => {
-              const [tDoc, uDoc, pDoc] = await Promise.all([tx.get(tRef), tx.get(uRef), tx.get(pRef)]);
+              const [tDoc, uDoc, pDoc, regDoc] = await Promise.all([tx.get(tRef), tx.get(uRef), tx.get(pRef), tx.get(regRef)]);
               if (!tDoc.exists) throw new Error("Tournament not found.");
               if (!uDoc.exists) throw new Error("User profile not found.");
-              if (pDoc.exists) throw new Error("You have already joined this tournament.");
+              if (pDoc.exists || regDoc.exists) throw new Error("You have already joined this tournament.");
 
               const tData = tDoc.data();
               const uData = uDoc.data();
+              if (tData.status === "completed") throw new Error("This tournament has already ended.");
               if (uData.banned) throw new Error("Your account is restricted from joining matches.");
               const fee = Math.max(0, Number(tData.entryFee || 0));
               const totalSlots = Number(tData.totalSlots || 100);
@@ -2983,7 +2983,6 @@
                 name: uData.name || "",
                 ign,
                 gameUid,
-                teammates,
                 slotNumber,
                 kills: 0,
                 rank: 0,
@@ -2992,7 +2991,6 @@
                 joinedAt: firebase.firestore.FieldValue.serverTimestamp(),
               });
 
-              const regRef = db.collection("registrations").doc(`${tournamentId}_${state.user.uid}`);
               tx.set(regRef, {
                 tournamentId,
                 uid: state.user.uid,
