@@ -1650,30 +1650,31 @@
 
           return `
             <article class="bz-card bz-card-interactive bz-cv-card rounded-2xl overflow-hidden flex flex-col">
-              <div class="relative h-28 ${isBgmi ? "bz-hero-bgmi" : "bz-hero-ff"} overflow-hidden flex items-end p-4">
-                ${
-                  safeBanner
-                    ? `<img src="${escapeHtml(safeBanner)}" alt="${escapeHtml(t.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="absolute inset-0 w-full h-full object-cover" onerror="this.style.display='none'" />
-                       <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15"></div>`
-                    : `<div class="absolute right-2 top-2 w-28 h-20 text-white pointer-events-none">${gameInitialsSvg(t.game)}</div>`
-                }
-                <div class="relative z-10 min-w-0">
-                  <div class="flex items-center gap-1.5 text-[11px] font-medium text-white/80 flex-wrap">
-                    <span>${escapeHtml(t.modeCategory || t.game || "Clash Squad")}</span>
-                    ${t.slotFormat ? `<span aria-hidden="true">·</span><span class="font-semibold text-white">${escapeHtml(t.slotFormat)}</span>` : t.mode ? `<span aria-hidden="true">·</span><span>${escapeHtml(t.mode)}</span>` : ""}
-                    <span aria-hidden="true">·</span>
-                    <span>${escapeHtml(statusLabel)}</span>
-                  </div>
-                  <h3 class="font-display font-bold text-xl leading-tight text-white truncate mt-0.5">${escapeHtml(t.title || "Custom Tournament")}</h3>
-                </div>
-              </div>
+              ${
+                safeBanner
+                  ? `<div class="w-full aspect-video bg-black overflow-hidden flex items-center justify-center border-b border-line">
+                      <img src="${escapeHtml(safeBanner)}" alt="${escapeHtml(t.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-contain bg-black" onerror="this.parentElement.classList.add('${isBgmi ? "bz-hero-bgmi" : "bz-hero-ff"}'); this.style.display='none';" />
+                    </div>`
+                  : `<div class="relative w-full aspect-video ${isBgmi ? "bz-hero-bgmi" : "bz-hero-ff"} overflow-hidden flex items-center justify-center border-b border-line">
+                      <div class="w-32 h-24 text-white/80 pointer-events-none">${gameInitialsSvg(t.game)}</div>
+                    </div>`
+              }
 
-              <div class="p-4 flex flex-col gap-3.5 flex-1">
-                <div class="flex items-center gap-2 text-xs text-muted truncate">
-                  <span>${escapeHtml(t.map || t.game || "Bermuda")}</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="tabular-nums">${escapeHtml(formatDate(t.schedule))}</span>
-                  ${joined ? `<span aria-hidden="true">·</span><span class="text-accent font-semibold">Joined</span>` : ""}
+              <div class="p-4 flex flex-col gap-3 flex-1">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 text-[11px] font-medium text-accent flex-wrap">
+                    <span>${escapeHtml(t.modeCategory || t.game || "Clash Squad")}</span>
+                    ${t.slotFormat ? `<span aria-hidden="true">·</span><span class="font-semibold text-ink">${escapeHtml(t.slotFormat)}</span>` : t.mode ? `<span aria-hidden="true">·</span><span>${escapeHtml(t.mode)}</span>` : ""}
+                    <span aria-hidden="true">·</span>
+                    <span class="text-muted">${escapeHtml(statusLabel)}</span>
+                  </div>
+                  <h3 class="font-display font-bold text-xl leading-snug text-ink break-words mt-1">${escapeHtml(t.title || "Custom Tournament")}</h3>
+                  <div class="flex items-center gap-2 text-xs text-muted mt-1 flex-wrap">
+                    <span>${escapeHtml(t.map || t.game || "Bermuda")}</span>
+                    <span aria-hidden="true">·</span>
+                    <span class="tabular-nums">${escapeHtml(formatDate(t.schedule))}</span>
+                    ${joined ? `<span aria-hidden="true">·</span><span class="text-accent font-semibold">Joined</span>` : ""}
+                  </div>
                 </div>
 
                 <div class="grid grid-cols-3 border-y border-line py-2.5 gap-2">
