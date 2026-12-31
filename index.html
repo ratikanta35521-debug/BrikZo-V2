@@ -1235,7 +1235,7 @@
                       data.ign || "",
                       data.referralCode || "",
                       data.role || "",
-                      data.banned || false,
+                      Boolean(data.isBanned || data.banned),
                     ]);
                     state.lastUserProfileSig = nextSig;
                     if (!data.referralCode) {
@@ -2322,7 +2322,7 @@
 
           const sorted = [...state.leaderboard]
             .filter((u) => {
-              if (!u || u.banned) return false;
+              if (!u || u.banned === true || u.isBanned === true) return false;
               const email = String(u.email || "").toLowerCase();
               if (email === ADMIN_EMAIL.toLowerCase()) return false;
               if (String(u.role || "").toLowerCase() === "admin" || u.isAdmin === true) return false;
@@ -3171,7 +3171,7 @@
               const tData = tDoc.data();
               const uData = uDoc.data();
               if (tData.status === "completed") throw new Error("This tournament has already ended.");
-              if (uData.banned) throw new Error("Your account is restricted from joining matches.");
+              if (uData.banned === true || uData.isBanned === true) throw new Error("Your account is restricted from joining matches.");
               const fee = Math.max(0, Number(tData.entryFee || 0));
               const totalSlots = Number(tData.totalSlots || 100);
               const joinedSlots = Number(tData.joinedSlots || 0);
@@ -5317,8 +5317,13 @@
         };
 
         function renderAdminTransactions() {
-          const pending = state.adminTransactions.filter((t) => t.status === "pending");
-          const recent = state.adminTransactions.filter((t) => t.status !== "pending").slice(0, 30);
+          const pending = state.adminTransactions.filter((t) => String(t.status || "pending").toLowerCase() === "pending");
+          const recent = state.adminTransactions
+            .filter((t) => {
+              const st = String(t.status || "").toLowerCase();
+              return st !== "pending" && st !== "rejected";
+            })
+            .slice(0, 30);
 
           const renderRow = (t, showActions) => `
             <div class="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -5396,9 +5401,27 @@
           }
         };
 
+        function isUserBanned(u) {
+          return Boolean(u && (u.isBanned === true || u.banned === true));
+        }
+
+        function isAdminAccount(u) {
+          if (!u) return false;
+          const email = String(u.email || "").toLowerCase();
+          return (
+            email === String(ADMIN_EMAIL || "").toLowerCase() ||
+            String(u.role || "").toLowerCase() === "admin" ||
+            u.isAdmin === true
+          );
+        }
+
+        function getActiveAdminUsers() {
+          return state.adminUsers.filter((u) => !isUserBanned(u));
+        }
+
         function buildAdminUsersRowsHtml() {
           const q = state.adminUserSearch.toLowerCase().trim();
-          const users = state.adminUsers.filter((u) => {
+          const users = getActiveAdminUsers().filter((u) => {
             if (!q) return true;
             return (
               String(u.name || "").toLowerCase().includes(q) ||
@@ -5410,24 +5433,27 @@
             return `<div class="p-6 text-center text-xs text-muted">No users found.</div>`;
           }
           return users
-            .map(
-              (u) => `<div class="p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            .map((u) => {
+              const adminAcct = isAdminAccount(u);
+              return `<div class="p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                 <div class="min-w-0">
-                  <div class="text-sm font-semibold text-ink">${escapeHtml(u.name || "Player")} ${String(u.email || "").toLowerCase() === ADMIN_EMAIL ? '<span class="text-xs text-accent ml-1">Admin</span>' : ""} ${u.banned ? '<span class="text-xs text-rose-400 ml-1">Banned</span>' : ""}</div>
+                  <div class="text-sm font-semibold text-ink">${escapeHtml(u.name || "Player")} ${adminAcct ? '<span class="text-xs text-accent ml-1">Admin</span>' : ""}</div>
                   <div class="text-xs text-muted truncate">${escapeHtml(u.email || "")} · IGN: ${escapeHtml(u.ign || "—")} · Total: <span class="font-mono-num text-ink">${escapeHtml(formatCurrency(getTotalBalance(u)))}</span></div>
                 </div>
                 <div class="flex flex-wrap gap-2 shrink-0">
                   <button type="button" onclick="openUserAdjustModal('${escapeHtml(u.id)}')" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold">Adjust Wallet</button>
-                  <button type="button" onclick="toggleUserBan('${escapeHtml(u.id)}', ${!u.banned})" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold ${u.banned ? "text-emerald-400" : "text-rose-400"}">${u.banned ? "Unban" : "Ban"}</button>
+                  ${adminAcct ? "" : `<button type="button" onclick="toggleUserBan('${escapeHtml(u.id)}', true)" class="bz-btn-ghost h-8 px-3 rounded-lg text-xs font-semibold text-rose-400">Ban</button>`}
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("");
         }
 
         function updateAdminUsersList() {
           const el = document.getElementById("admin-users-list");
           if (el) el.innerHTML = buildAdminUsersRowsHtml();
+          const countEl = document.getElementById("admin-users-count");
+          if (countEl) countEl.textContent = `Users (${getActiveAdminUsers().length})`;
         }
 
         window.onAdminUserSearch = function (val) {
@@ -5438,7 +5464,7 @@
         function renderAdminUsers() {
           return `
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-              <h2 class="font-display font-bold text-2xl text-ink">Users (${state.adminUsers.length})</h2>
+              <h2 id="admin-users-count" class="font-display font-bold text-2xl text-ink">Users (${getActiveAdminUsers().length})</h2>
               <input value="${escapeHtml(state.adminUserSearch)}" oninput="onAdminUserSearch(this.value)" placeholder="Search name, email, or IGN..." class="bz-input h-10 px-3.5 rounded-lg text-sm sm:w-72" />
             </div>
             <div id="admin-users-list" class="bz-card rounded-2xl divide-y divide-[var(--border-color)]">
@@ -5511,9 +5537,15 @@
             showToast("Admin access required.", "error");
             return;
           }
+          const target = state.adminUsers.find((x) => x.id === uid);
+          if (banned && isAdminAccount(target)) {
+            showToast("Admin accounts cannot be banned.", "error");
+            return;
+          }
           try {
-            await db.collection("users").doc(uid).update({ banned });
-            showToast(banned ? "User banned." : "User unbanned.", "info");
+            const flag = Boolean(banned);
+            await db.collection("users").doc(uid).update({ banned: flag, isBanned: flag });
+            showToast(flag ? "User banned and removed from list." : "User unbanned.", "info");
           } catch (err) {
             showToast(friendlyError(err), "error");
           }
