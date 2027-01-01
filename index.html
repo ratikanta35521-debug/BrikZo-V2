@@ -547,6 +547,7 @@
           adminOpen: false,
           adminTab: "overview",
           adminUsers: [],
+          adminUsersLoaded: false,
           adminTransactions: [],
           adminReferrals: [],
           adminModerators: [],
@@ -1242,11 +1243,17 @@
           state.unsubscribers.push(
             db.collection("users").onSnapshot(
               (snap) => {
-                state.leaderboard = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                const liveUsers = snap.docs
+                  .filter((d) => d && d.exists)
+                  .map((d) => ({ id: d.id, ...(d.data() || {}) }));
+                state.leaderboard = liveUsers;
+                state.adminUsersLoaded = true;
                 if (state.tab === "leaderboard") render();
                 if (isAdmin() || state.adminOpen) {
-                  state.adminUsers = [...state.leaderboard];
+                  state.adminUsers = [...liveUsers];
                   if (state.adminOpen) {
+                    const ovCountEl = document.getElementById("admin-overview-users-count");
+                    if (ovCountEl) ovCountEl.textContent = String(getRegisteredPlayersCount());
                     if (state.adminTab === "users") updateAdminUsersList();
                     else if (state.adminTab === "overview") renderAdmin();
                   }
@@ -3689,7 +3696,7 @@
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
               <div class="bz-card rounded-2xl p-5">
                 <div class="text-xs text-muted">Registered Users</div>
-                <div class="font-mono-num font-bold text-3xl text-ink mt-1">${state.adminUsers.length}</div>
+                <div id="admin-overview-users-count" class="font-mono-num font-bold text-3xl text-ink mt-1">${state.adminUsersLoaded ? getRegisteredPlayersCount() : "…"}</div>
               </div>
               <div class="bz-card rounded-2xl p-5">
                 <div class="text-xs text-muted">Tournaments</div>
@@ -5518,8 +5525,19 @@
           );
         }
 
+        function getRegisteredPlayersCount() {
+          const source = state.adminUsersLoaded ? state.adminUsers : state.leaderboard;
+          return source.filter((u) => {
+            if (!u || !u.id) return false;
+            if (isAdminAccount(u)) return false;
+            if (isUserBanned(u)) return false;
+            if (u.deleted === true || u.isDeleted === true) return false;
+            return true;
+          }).length;
+        }
+
         function getActiveAdminUsers() {
-          return state.adminUsers.filter((u) => !isUserBanned(u));
+          return state.adminUsers.filter((u) => u && u.id && !isUserBanned(u) && u.deleted !== true && u.isDeleted !== true);
         }
 
         function buildAdminUsersRowsHtml() {
