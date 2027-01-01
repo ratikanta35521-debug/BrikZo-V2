@@ -4029,6 +4029,37 @@
               payload.createdAt = firebase.firestore.FieldValue.serverTimestamp();
               await db.collection("tournaments").add(payload);
               showToast("Tournament published!", "success");
+                    // BrikZoBot ଦ୍ୱାରା Telegram Channel (@brikzo) କୁ ଅଟୋମେଟିକ୍ ମେସେଜ୍ ପଠାଅ
+      try {
+        const botToken = "9195230553:AAGWWPJAnLXEuzF5z-KjFrYSRIWKV3dDrVE"; // @BotFather ରୁ ମିଳିଥିବା Token
+        const chatId = "@brikzo";
+        const msgText = `🔥 *ନୂଆ ${payload.game} ମ୍ୟାଚ୍ ଅପ୍‌ଡେଟ୍!* 🔥\n\n` +
+          `🎮 *Match:* ${payload.title}\n` +
+          `🗺️ *Map:* ${payload.map}\n` +
+          `👥 *Mode:* ${payload.modeCategory} (${payload.slotFormat})\n` +
+          `💰 *Prize Pool:* ₹${payload.prizePool}\n` +
+          `🎟️ *Entry Fee:* ${payload.entryFee === 0 ? "FREE" : "₹" + payload.entryFee}\n` +
+          `🎯 *Slots:* ${payload.totalSlots}\n\n` +
+          `ତଳେ ଥିବା ବଟନ୍‌ରେ କ୍ଲିକ୍ କରି ଶୀଘ୍ର ଜଏନ୍ କରନ୍ତୁ!`;
+
+        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: msgText,
+            parse_mode: "Markdown",
+            reply_markup: {
+              inline_keyboard: [[
+                { text: "Join Match Now 🎮", url: "https://brikzo-v2.onrender.com" }
+              ]]
+            }
+          })
+        });
+      } catch (tgErr) {
+        console.warn("Telegram notification error:", tgErr);
+      }
+
             }
             closeModal();
           } catch (err) {
