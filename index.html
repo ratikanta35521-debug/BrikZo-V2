@@ -21,6 +21,9 @@
     <!-- Fonts: Barlow Condensed (Display) + Plus Jakarta Sans (Body) + JetBrains Mono (Tabular Numerals) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
     <!-- FontAwesome 6 -->
@@ -358,7 +361,7 @@
     <!-- Install / Download BrikZo App Banner -->
     <div id="pwa-install-banner" class="hidden fixed left-3 right-3 bottom-[68px] md:left-auto md:right-5 md:bottom-5 md:w-[380px] z-40 bz-card rounded-2xl p-3.5" style="border-color: var(--border-strong);" role="region" aria-label="Install BrikZo App">
       <div class="flex items-center gap-3">
-        <img src="logo.png" alt="BrikZo" decoding="async" class="h-10 w-10 rounded-lg bg-white p-1 shrink-0 object-contain" />
+        <img src="logo.png" alt="BrikZo" loading="lazy" decoding="async" class="h-10 w-10 rounded-lg bg-white p-1 shrink-0 object-contain" />
         <div class="min-w-0 flex-1">
           <div class="text-xs font-bold text-ink leading-snug">Get the BrikZo App — Fast &amp; Ad-Free!</div>
           <div class="text-[11px] text-muted truncate mt-0.5">Launch instantly from your home screen.</div>
@@ -1163,7 +1166,7 @@
                 if (state.tab === "promotion") render();
                 if (state.adminOpen && state.adminTab === "promotions") renderAdmin();
               },
-              () => {}
+              (err) => console.warn("Promotions read error:", err)
             )
           );
 
@@ -1177,7 +1180,7 @@
                 if (state.tab === "home") render();
                 if (state.adminOpen && state.adminTab === "categories") renderAdmin();
               },
-              () => {}
+              (err) => console.warn("Categories read error:", err)
             )
           );
 
@@ -1191,7 +1194,7 @@
                 if (state.tab === "home") render();
                 if (state.adminOpen && state.adminTab === "banners") renderAdmin();
               },
-              () => {}
+              (err) => console.warn("Banners read error:", err)
             )
           );
 
@@ -1201,13 +1204,15 @@
               (snap) => {
                 state.leaderboard = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
                 if (state.tab === "leaderboard") render();
-                if (state.adminOpen) {
+                if (isAdmin() || state.adminOpen) {
                   state.adminUsers = [...state.leaderboard];
-                  if (state.adminTab === "users") updateAdminUsersList();
-                  else if (state.adminTab === "overview") renderAdmin();
+                  if (state.adminOpen) {
+                    if (state.adminTab === "users") updateAdminUsersList();
+                    else if (state.adminTab === "overview") renderAdmin();
+                  }
                 }
               },
-              () => {}
+              (err) => console.warn("Users read error:", err)
             )
           );
         }
@@ -1387,7 +1392,7 @@
                   });
                 if (state.adminOpen && ["overview", "referrals"].includes(state.adminTab)) renderAdmin();
               },
-              () => {}
+              (err) => console.warn("Referrals read error:", err)
             )
           );
           state.adminUnsubs.push(
@@ -1402,7 +1407,7 @@
                   });
                 if (state.adminOpen && state.adminTab === "moderators") renderAdmin();
               },
-              () => {}
+              (err) => console.warn("Moderators read error:", err)
             )
           );
         }
@@ -1512,6 +1517,12 @@
                 ensureUserProfile(user).catch((err) => console.warn("Profile sync error:", err));
               }
               attachUserListeners(user.uid);
+              if (isAdmin()) {
+                state.adminUsers = [...state.leaderboard];
+                attachAdminListeners();
+              } else {
+                clearAdminListeners();
+              }
             } else {
               state.userProfile = null;
               state.moderatorRecord = null;
@@ -1520,6 +1531,7 @@
               state.transactions = [];
               state.referrals = [];
               clearUserListeners();
+              clearAdminListeners();
               if (state.adminOpen) closeAdminPanel();
               if (state.modOpen) closeModeratorPanel();
             }
@@ -2722,7 +2734,7 @@
         function renderAuthRequiredState(title, subtitle) {
           return `
             <div class="bz-card rounded-2xl p-8 md:p-12 text-center max-w-lg mx-auto mt-6">
-              <img src="logo.png" alt="BrikZo" decoding="async" class="h-12 w-auto rounded-lg bg-white p-1.5 mx-auto mb-4" />
+              <img src="logo.png" alt="BrikZo" loading="lazy" decoding="async" class="h-12 w-auto rounded-lg bg-white p-1.5 mx-auto mb-4" />
               <h1 class="font-display font-bold text-3xl text-ink">${escapeHtml(title)}</h1>
               <p class="text-sm text-muted mt-2">${escapeHtml(subtitle)}</p>
               <div class="mt-6 flex items-center justify-center gap-3">
@@ -2820,7 +2832,7 @@
               <div class="flex items-start justify-between mb-5">
                 <div class="w-8"></div>
                 <div class="text-center">
-                  <img src="logo.png" alt="BrikZo" decoding="async" class="h-12 w-auto rounded-lg bg-white p-1.5 mx-auto" />
+                  <img src="logo.png" alt="BrikZo" loading="lazy" decoding="async" class="h-12 w-auto rounded-lg bg-white p-1.5 mx-auto" />
                   <h2 class="font-display font-bold text-2xl text-ink mt-3">${isReset ? "Reset Password" : isSignup ? "Create BrikZo Account" : "Welcome Back"}</h2>
                   <p class="text-xs text-muted mt-0.5">${isReset ? "We will email you a password reset link." : isSignup ? "Start competing in Free Fire & BGMI matches." : "Sign in to join custom rooms and manage wallet."}</p>
                 </div>
@@ -3604,7 +3616,7 @@
             <div class="bz-header sticky top-0 z-10 h-14">
               <div class="max-w-7xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-2.5">
-                  <img src="logo.png" alt="BrikZo" decoding="async" class="h-8 w-auto rounded bg-white p-0.5" />
+                  <img src="logo.png" alt="BrikZo" loading="lazy" decoding="async" class="h-8 w-auto rounded bg-white p-0.5" />
                   <span class="font-display font-bold text-xl text-ink">Admin Panel</span>
                 </div>
                 <button type="button" onclick="closeAdminPanel()" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2">
@@ -4804,7 +4816,7 @@
             <div class="bz-header sticky top-0 z-10 h-14">
               <div class="max-w-5xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-2.5">
-                  <img src="logo.png" alt="BrikZo" decoding="async" class="h-8 w-auto rounded bg-white p-0.5" />
+                  <img src="logo.png" alt="BrikZo" loading="lazy" decoding="async" class="h-8 w-auto rounded bg-white p-0.5" />
                   <span class="font-display font-bold text-xl text-ink">Moderator Panel</span>
                 </div>
                 <button type="button" onclick="closeModeratorPanel()" class="bz-btn-ghost h-9 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-2">
