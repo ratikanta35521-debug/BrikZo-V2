@@ -3854,6 +3854,13 @@
             }
 
             showToast("Results published and prizes credited!", "success");
+                  // Winner ଘୋଷଣା ମେସେଜ୍
+      const winMsg = `🏆 *ମ୍ୟାଚ୍ ଫଳାଫଳ ଘୋଷଣା (Results Published)!* 🏆\n\n` +
+        `🎮 *Match:* ${tTitle}\n` +
+        `✅ ସମସ୍ତ ବିଜେତାଙ୍କ Prize Money ୱାଲେଟ୍‌ରେ କ୍ରେଡିଟ୍ ହୋଇସାରିଛି!\n\n` +
+        `ତଳେ ଥିବା ବଟନ୍‌ରେ କ୍ଲିକ୍ କରି Final Standings ଦେଖନ୍ତୁ!`;
+      await sendBrikZoTelegram(winMsg);
+            
             state.adminActiveTournament = null;
             renderAdmin();
           } catch (err) {
@@ -4960,6 +4967,15 @@
           try {
             await db.collection("tournaments").add(payload);
             showToast("Free Fire match published!", "success");
+                  const modMsg = `🔥 *ନୂଆ ${payload.game} ମ୍ୟାଚ୍ ଅପ୍‌ଡେଟ୍!* 🔥\n\n` +
+        `🎮 *Match:* ${payload.title}\n` +
+        `🗺️ *Map:* ${payload.map}\n` +
+        `👥 *Mode:* ${payload.modeCategory} (${payload.slotFormat})\n` +
+        `💰 *Prize Pool:* ₹${payload.prizePool}\n` +
+        `🎟️ *Entry Fee:* ${payload.entryFee === 0 ? "FREE" : "₹" + payload.entryFee}\n\n` +
+        `ତଳେ ଥିବା ବଟନ୍‌ରେ କ୍ଲିକ୍ କରି ଶୀଘ୍ର ଜଏନ୍ କରନ୍ତୁ!`;
+      await sendBrikZoTelegram(modMsg, payload.bannerUrl);
+            
             closeModal();
           } catch (err) {
             showToast(friendlyError(err), "error");
