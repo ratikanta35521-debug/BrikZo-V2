@@ -534,6 +534,7 @@
           lastUserProfileSig: "",
           tournaments: [],
           tournamentsLoading: true,
+          tournamentsError: "",
           categories: [],
           banners: [],
           registrations: [],
@@ -1169,26 +1170,35 @@
               )
           );
 
-          // Tournaments listener
+          // Tournaments listener (runs publicly for ALL visitors, guests & logged-in players)
+          state.tournamentsError = "";
           state.unsubscribers.push(
             db.collection("tournaments").onSnapshot(
               (snap) => {
                 state.tournaments = snap.docs
-                  .map((d) => ({ id: d.id, ...d.data() }))
+                  .filter((d) => d && d.exists)
+                  .map((d) => ({ id: d.id, ...(d.data() || {}) }))
                   .sort((a, b) => {
                     const ta = a.schedule && a.schedule.toDate ? a.schedule.toDate().getTime() : new Date(a.schedule || 0).getTime();
                     const tb = b.schedule && b.schedule.toDate ? b.schedule.toDate().getTime() : new Date(b.schedule || 0).getTime();
                     return (ta || 0) - (tb || 0);
                   });
                 state.tournamentsLoading = false;
+                state.tournamentsError = "";
                 if (["home", "mymatches"].includes(state.tab)) render();
                 if (state.adminOpen) renderAdmin();
                 if (state.modOpen) renderModeratorPanel();
               },
               (err) => {
                 state.tournamentsLoading = false;
+                state.tournamentsError =
+                  err && err.code === "permission-denied"
+                    ? "permission-denied"
+                    : (err && err.message) || "network-error";
                 console.warn("Tournaments read error:", err);
-                render();
+                if (["home", "mymatches"].includes(state.tab)) render();
+                if (state.adminOpen) renderAdmin();
+                if (state.modOpen) renderModeratorPanel();
               }
             )
           );
@@ -1892,12 +1902,13 @@
           const full = joinedSlots >= totalSlots;
           const isBgmi = String(t.game || "").toUpperCase() === "BGMI";
           const safeBanner = getSafeUrl(t.bannerUrl);
+          const normStatus = String(t.status || "upcoming").trim().toLowerCase();
           const statusLabel =
-            t.status === "live" ? "Live Now" : t.status === "completed" ? "Completed" : "Upcoming";
+            normStatus === "live" ? "Live Now" : normStatus === "completed" ? "Completed" : "Upcoming";
           const entryFee = Number(t.entryFee || 0);
 
           let ctaHtml = "";
-          if (t.status === "completed") {
+          if (normStatus === "completed") {
             ctaHtml = `<button type="button" onclick="openTournamentModal('${escapeHtml(t.id)}')" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0">View Results</button>`;
           } else if (joined) {
             ctaHtml = `<button type="button" onclick="openTournamentModal('${escapeHtml(t.id)}')" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border-[var(--accent)] text-accent">View Room</button>`;
@@ -1976,7 +1987,8 @@
               String(t.modeCategory || "").toLowerCase() === state.gameFilter.toLowerCase() ||
               String(t.game || "").toLowerCase() === state.gameFilter.toLowerCase() ||
               String(t.map || "").toLowerCase() === state.gameFilter.toLowerCase();
-            const statusOk = (t.status || "upcoming") === state.statusFilter;
+            const normStatus = String(t.status || "upcoming").trim().toLowerCase();
+            const statusOk = normStatus === state.statusFilter;
             return catMatch && statusOk;
           });
 
@@ -2003,7 +2015,7 @@
                     const icon = c.icon || "fa-gamepad";
                     const count = state.tournaments.filter(
                       (t) =>
-                        t.status !== "completed" &&
+                        String(t.status || "upcoming").trim().toLowerCase() !== "completed" &&
                         (String(t.modeCategory || "").toLowerCase() === String(c.name || "").toLowerCase() ||
                           String(t.game || "").toLowerCase() === String(c.name || "").toLowerCase() ||
                           String(t.map || "").toLowerCase() === String(c.name || "").toLowerCase())
@@ -2052,6 +2064,25 @@
                   </div>`
                 )
                 .join("")}
+            </div>`;
+          } else if (state.tournamentsError && filtered.length === 0) {
+            const isPerm = state.tournamentsError === "permission-denied";
+            gridHtml = `<div class="bz-card rounded-2xl p-8 md:p-10 text-center">
+              <div class="w-12 h-12 rounded-xl mx-auto flex items-center justify-center mb-3" style="background-color: var(--bg-elevated);">
+                <i class="fa-solid ${isPerm ? "fa-lock" : "fa-wifi"} text-amber-400 text-lg"></i>
+              </div>
+              <h3 class="font-display font-bold text-2xl text-ink">${isPerm ? "Unable to load matches yet" : "Connection issue"}</h3>
+              <p class="text-sm text-muted max-w-md mx-auto mt-1.5">
+                ${
+                  isPerm
+                    ? "Firestore blocked public read access to tournaments. Publish public read rules (allow read: if true) for /tournaments in Firebase Console so guests and players can see all matches."
+                    : "Could not reach the tournament server. Please check your internet connection and retry."
+                }
+              </p>
+              <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button type="button" onclick="retryPublicMatches()" class="bz-btn-primary h-10 px-4 rounded-lg text-xs font-semibold">Retry</button>
+                ${isPerm && isAdmin() ? `<button type="button" onclick="copyFirestoreRules()" class="bz-btn-ghost h-10 px-4 rounded-lg text-xs font-semibold">Copy Firestore Rules</button>` : ""}
+              </div>
             </div>`;
           } else if (filtered.length === 0) {
             gridHtml = `<div class="bz-card rounded-2xl p-8 md:p-12 text-center">
@@ -4070,7 +4101,7 @@
             slotFormat,
             mode: slotFormat,
             map: String(fd.get("map") || "Bermuda").trim(),
-            status: String(fd.get("status") || "upcoming"),
+            status: String(fd.get("status") || "upcoming").trim().toLowerCase(),
             schedule: scheduleVal ? new Date(scheduleVal).toISOString() : "",
             entryFee: Number(fd.get("entryFee") || 0),
             prizePool: Number(fd.get("prizePool") || 0),
@@ -6066,17 +6097,29 @@ service cloud.firestore {
           copyText(rules, "Firestore Rules");
         };
 
-        // Cleanup Firestore listeners on unload / bfcache restore
+        window.retryPublicMatches = function () {
+          state.tournamentsLoading = true;
+          state.tournamentsError = "";
+          render();
+          attachPublicListeners();
+        };
+
+        // Cleanup Firestore listeners on unload / restore cleanly on bfcache or mobile tab resume
         window.addEventListener("pagehide", clearAllListeners);
         window.addEventListener("beforeunload", clearAllListeners);
-        window.addEventListener("pageshow", (e) => {
+        window.addEventListener("pageshow", () => {
           navState.exitConfirmed = false;
           navState.lastBackAt = 0;
           hideExitToast();
-          if (e.persisted) {
-            attachPublicListeners();
-            if (state.user) attachUserListeners(state.user.uid);
-            if (state.adminOpen && isAdmin()) attachAdminListeners();
+          if (state.unsubscribers.length === 0) attachPublicListeners();
+          if (state.user && state.userUnsubs.length === 0) attachUserListeners(state.user.uid);
+          if ((isAdmin() || state.adminOpen) && state.adminUnsubs.length === 0) attachAdminListeners();
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            if (state.unsubscribers.length === 0) attachPublicListeners();
+            if (state.user && state.userUnsubs.length === 0) attachUserListeners(state.user.uid);
+            if ((isAdmin() || state.adminOpen) && state.adminUnsubs.length === 0) attachAdminListeners();
           }
         });
 
